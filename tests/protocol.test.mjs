@@ -88,6 +88,18 @@ test('真实微盘拒绝页的 Boolean/Number 静态状态可解析', async () =
   assert.deepEqual(parseDrivePermission(html), { has_login: true, apply_status: 0, err_code: 0 });
 });
 
+test('微盘按文档顺序读取首个权限脚本，忽略注释和正文中的脚本文本', async () => {
+  const html = await readFile(new URL('fixtures/wedrive-denied.html', import.meta.url), 'utf8');
+  const other = html.replace('Boolean(true)', 'Boolean(false)');
+  const text = `<!--${other}--><textarea>${other}</textarea><script>var unrelated = true</script>`;
+  assert.equal(parseDrivePermission(text), null);
+  for (const content of [`<section>${html}</section>`, `<template>${html}</template>`]) {
+    assert.deepEqual(parseDrivePermission(text + content + other), { has_login: true, apply_status: 0, err_code: 0 });
+  }
+  const invalid = html.replace('Boolean(true)', 'unknown(true)');
+  assert.throws(() => parseDrivePermission(invalid + html), e => e.code === 'PARSE_ERROR');
+});
+
 test('文档与下载地址精确校验，拒绝伪造域名、非 HTTPS、普通表格和任意附件地址', () => {
   for (const value of ['https://doc.weixin.qq.com.evil.example/smartsheet/x', 'https://doc.weixin.qq.com@evil.example/smartsheet/x', 'http://doc.weixin.qq.com/smartsheet/x']) {
     assert.throws(() => documentUrl(value), e => e.code === 'INVALID_URL');

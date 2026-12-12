@@ -1,13 +1,29 @@
-import { load } from 'cheerio';
+import { parse as parseHtml } from 'parse5';
 import { parse } from 'acorn';
 import { WecomClient } from './client.js';
 import { WecomError, requireData } from './errors.js';
 import type { Asset } from './protocol.js';
 
 const DRIVE_PATHS = new Set(['/s', '/disk/apply_page']);
+
+function permissionScript(html: string) {
+  // 按文档顺序检查脚本节点，避免将正文或注释中的同名变量当成权限状态。
+  const pending = parseHtml(html).childNodes.toReversed();
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (!('tagName' in node)) continue;
+    if (node.tagName === 'script') {
+      const text = node.childNodes.map(child => 'value' in child ? child.value : '').join('');
+      if (/var\s+xd_global_applyInitDate\s*=/.test(text)) return text;
+      continue;
+    }
+    const children = 'content' in node ? node.content.childNodes : node.childNodes;
+    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
+  }
+}
+
 export function parseDrivePermission(html: string): Record<string, any> | null {
-  const $ = load(html);
-  const script = $('script').map((_, e) => $(e).text()).get().find(s => /var\s+xd_global_applyInitDate\s*=/.test(s));
+  const script = permissionScript(html);
   if (!script) return null;
   let ast: any;
   try { ast = parse(script, { ecmaVersion: 'latest' }); }

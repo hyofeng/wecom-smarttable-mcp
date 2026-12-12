@@ -306,6 +306,7 @@ npm view wecom-smarttable-mcp@latest version --registry=https://registry.npmjs.o
 
 - 登录与会话持久化基于 Playwright 的持久化浏览器上下文（`launchPersistentContext`），使用独立 Chrome profile 并在本地保存必要 Cookie。
 - 数据读写直接对接企业微信文档网页端协议（`/dop-api/` 与 `/webdisk/` 相关接口），与企业微信开放平台需应用 `access_token` 的服务端 API 相互独立。
+- 微盘权限页由 parse5 读取 HTML 脚本节点，再用 Acorn 静态解析权限状态，整个过程不执行页面脚本。
 - MCP 服务端基于官方 [`@modelcontextprotocol/server`](https://ts.sdk.modelcontextprotocol.io/v2/) 实现。
 
 ## 许可证
