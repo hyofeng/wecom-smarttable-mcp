@@ -24,6 +24,10 @@ test('真实 stdio MCP 公布十一个工具，删除入口拒绝标题和永久
     const query = tools.find(t => t.name === 'wecom_query_records');
     assert.equal(query.annotations.readOnlyHint, true);
     assert.equal(query.inputSchema.additionalProperties, false);
+    const queryValue = query.inputSchema.properties.filter.properties.conditions.items.properties.value;
+    assert.equal(queryValue.type, 'string');
+    assert.match(queryValue.description, /姓名/);
+    assert.match(queryValue.description, /@me/);
     const identity = { document_id: 'id_example_document', sheet_id: 'id_example_sheet', record_id: 'id_example_record',
       field_id: 'id_example_field', asset_id: 'id_example_asset' };
     const url = 'https://doc.weixin.qq.com/smartsheet/id_example_document';

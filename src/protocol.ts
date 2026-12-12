@@ -10,7 +10,8 @@ export const fieldTypes: Record<number, string> = {
   17: 'SINGLE_SELECT', 18: 'LINK_RECORDS', 19: 'FORMULA', 20: 'LOOKUP', 21: 'TWO_WAY_LINK_RECORDS',
 };
 export interface Field { id: string; name: string; type_code: number; type: string; is_primary: boolean; options?: { id: string; name: string }[] }
-export interface Schema { fields: Field[]; views: Raw[]; raw: Raw }
+interface SheetUser { id: string; name: string | null; display_name: string | null }
+export interface Schema { fields: Field[]; views: Raw[]; users: Map<string, SheetUser>; raw: Raw }
 export function selectFields(schema: Schema, ids: string[]) {
   const fields = new Map(schema.fields.map(field => [field.id, field]));
   return ids.map(id => {
@@ -32,6 +33,18 @@ export interface Asset {
 
 export function parseJson(input: string, label: string): any {
   try { return JSON.parse(input); } catch { throw new WecomError('PARSE_ERROR', `${label}不是有效 JSON；没有使用截断文本代替。`); }
+}
+
+// 首个分块的人员字典属于当前子表。k7 是姓名，k2 可能带有组织等显示信息。
+function sheetUsers(directory: Raw = {}) {
+  requireData(directory && typeof directory === 'object' && !Array.isArray(directory), '子表人员字典结构变化。');
+  const users = new Map<string, SheetUser>();
+  for (const [id, user] of Object.entries(directory)) {
+    requireData(id && user?.k1 === id && (user.k2 === undefined || typeof user.k2 === 'string')
+      && (user.k7 === undefined || typeof user.k7 === 'string'), '子表人员 ID 或姓名结构变化。');
+    users.set(id, { id, name: user.k7 || user.k2 || null, display_name: user.k2 || null });
+  }
+  return users;
 }
 
 export function schemaFromRaw(raw: Raw): Schema {
@@ -56,7 +69,7 @@ export function schemaFromRaw(raw: Raw): Schema {
       sort: (properties?.k9 || []).map((s: Raw) => ({ field_id: s.k1, descending: Boolean(s.k2) })),
       group: (properties?.k7 || []).map((s: Raw) => ({ field_id: s.k1, descending: Boolean(s.k2) })) };
   });
-  return { fields, views, raw };
+  return { fields, views, users: sheetUsers(raw.k5), raw };
 }
 
 export function parseChunk(data: Raw, sheetId: string, requestedStart: number, requestedEnd: number): Chunk {
@@ -116,12 +129,18 @@ export function assetsFor(cell: Raw | undefined): Asset[] {
   });
 }
 
+function presentUser(schema: Schema, id: unknown) {
+  requireData(typeof id === 'string' && id.length > 0, '人员字段缺少有效的字符串 ID。');
+  return { id, name: schema.users.get(id)?.name ?? null };
+}
+
 export function presentRecord(chunk: Pick<Chunk, 'sheetId' | 'raw'> & Partial<Pick<Chunk, 'start' | 'end'>>, schema: Schema, row: { id: string; raw: Raw }, docId: string, selected: string[], includeTextFragments = false) {
   requireData((chunk.start === undefined) === (chunk.end === undefined), '附件定位器的整表分块范围不完整。');
   const location = chunk.start !== undefined && chunk.end !== undefined
     ? { chunk_start: chunk.start, chunk_size: chunk.end - chunk.start + 1 }
     : { source: 'record_query' as const };
   const cells = cellsFor(row.raw);
+  const metadata = chunk.raw.k2?.[row.id];
   const fieldsById = new Map(schema.fields.map(field => [field.id, field]));
   requireData(Object.keys(cells).every(id => fieldsById.has(id)), '记录中出现字段定义未包含的字段，拒绝静默遗漏。');
   const values: Raw = {};
@@ -136,9 +155,14 @@ export function presentRecord(chunk: Pick<Chunk, 'sheetId' | 'raw'> & Partial<Pi
         return { ...publicAsset, locator: { document_id: docId, sheet_id: chunk.sheetId, record_id: row.id,
           ...location, field_id: field.id, asset_id: asset.id } satisfies Locator };
       }) };
-    } else if (field.type_code === 10) {
-      const created = chunk.raw.k2?.[row.id];
-      values[field.id] = { status: created ? 'present' : 'unavailable', value: created?.k2 || null };
+    } else if (field.type_code === 7 && cell?.k7 !== undefined) {
+      requireData(Array.isArray(cell.k7), '人员单元格不是人员列表。');
+      values[field.id] = { status: 'present', value: cell.k7, users: cell.k7.map((user: Raw) => presentUser(schema, user?.k1)) };
+    } else if (field.type_code === 10 || (field.type_code === 11 && metadata?.k31)) {
+      // 查询结果可能带行级最后编辑人。普通分块里的单元格 k31 只说明该格的编辑人。
+      const value = field.type_code === 10 ? metadata?.k2 : metadata.k31;
+      values[field.id] = { status: metadata ? 'present' : 'unavailable', value: value || null,
+        ...(value ? { users: [presentUser(schema, value)] } : {}) };
     } else if (field.type_code === 1) {
       const fragments = cell?.k1;
       if (fragments !== undefined) requireData(Array.isArray(fragments) && fragments.every(v => typeof v.k2 === 'string'), '文本片段结构变化。');

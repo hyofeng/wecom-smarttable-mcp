@@ -1,13 +1,40 @@
 import { createHash } from 'node:crypto';
 import { requireData, WecomError } from './errors.js';
-import { parseJson, type Schema } from './protocol.js';
+import { parseJson, type Field, type Schema } from './protocol.js';
 
 export interface QueryFilter {
   conjunction: 'and' | 'or';
   conditions: { field_id: string; operator: 'eq' | 'contains'; value: string }[];
 }
 
-export function querySpec(schema: Schema, filter: QueryFilter) {
+function resolveUserId(schema: Schema, value: string, currentUserId?: string) {
+  if (value === '@me') {
+    if (!currentUserId) throw new WecomError('CURRENT_USER_UNAVAILABLE', '会话未返回当前用户 ID，请改用姓名或人员 ID。');
+    return currentUserId;
+  }
+  if (schema.users.has(value)) return value;
+  const candidates = [...schema.users.values()].filter(user => user.name === value || user.display_name === value);
+  if (candidates.length > 1) {
+    throw new WecomError('AMBIGUOUS_USER', '子表中有同名人员，请用候选的完整显示名或人员 ID 指定。', { candidates });
+  }
+  if (candidates.length === 1) return candidates[0].id;
+  // 记录可含字典中没有的人员。显式数字 ID 始终按字符串传递，不能转换成 JS 数字。
+  if (/^[1-9]\d*$/.test(value)) return value;
+  throw new WecomError('UNKNOWN_USER', '当前子表的人员信息中未找到此姓名。请核对完整姓名或人员 ID，查询本人可用 @me。');
+}
+
+function resolveOptionId(field: Field, value: string) {
+  const options = field.options ?? [];
+  if (options.some(option => option.id === value)) return value;
+  const candidates = options.filter(option => option.name === value);
+  if (!candidates.length) throw new WecomError('UNKNOWN_OPTION', '筛选值须为该字段已有的选项名称或 ID。', { field_id: field.id });
+  if (candidates.length > 1) {
+    throw new WecomError('AMBIGUOUS_OPTION', '此字段有同名选项，请用选项 ID 指定。', { field_id: field.id, candidates });
+  }
+  return candidates[0].id;
+}
+
+export function querySpec(schema: Schema, filter: QueryFilter, currentUserId?: string) {
   if (!['and', 'or'].includes(filter.conjunction) || !filter.conditions.length || filter.conditions.length > 20) {
     throw new WecomError('INVALID_ARGUMENT', '查询需要 1–20 个条件及 and/or 连接方式。');
   }
@@ -25,10 +52,22 @@ export function querySpec(schema: Schema, filter: QueryFilter) {
       return { ...common, operator: condition.operator === 'eq' ? 1 : 3, valueText: condition.value };
     }
     if (field.type_code === 17 && condition.operator === 'eq') {
-      if (!field.options?.some(o => o.id === condition.value)) throw new WecomError('UNKNOWN_OPTION', '单选筛选值必须使用结构返回的已有选项 ID。');
-      return { ...common, operator: 1, valueSingleSelect: [condition.value] };
+      return { ...common, operator: 1, valueSingleSelect: [resolveOptionId(field, condition.value)] };
     }
-    throw new WecomError('UNSUPPORTED_FILTER', '当前支持 TEXT 的 eq/contains，以及 SINGLE_SELECT 的 eq；其他字段和运算符尚未验证。');
+    if (field.type_code === 9 && condition.operator === 'contains') {
+      return { ...common, operator: 3, valueSelects: [resolveOptionId(field, condition.value)] };
+    }
+    if (field.type_code === 7 && (condition.operator === 'eq' || condition.operator === 'contains')) {
+      return { ...common, operator: 3, valueUsers: [resolveUserId(schema, condition.value, currentUserId)] };
+    }
+    if (field.type_code === 10 && condition.operator === 'eq') {
+      return { ...common, operator: 3, valueCreatedUser: [resolveUserId(schema, condition.value, currentUserId)] };
+    }
+    if (field.type_code === 11 && condition.operator === 'eq') {
+      return { ...common, operator: 3, valueModifiedUser: [resolveUserId(schema, condition.value, currentUserId)] };
+    }
+    throw new WecomError('UNSUPPORTED_FILTER', 'TEXT、USER 支持 eq/contains，CREATED_USER、MODIFIED_USER、SINGLE_SELECT 支持 eq，MULTIPLE_SELECT 支持 contains。',
+      { field_id: field.id, field_type: field.type, operator: condition.operator });
   }) };
 }
 

@@ -1,0 +1,28 @@
+{
+  "sheet_id": "id_example_sheet",
+  "schema": {
+    "k3": {
+      "id_example_assignee": { "k30": "value_example_assignee", "k31": 7, "k7": { "k1": false, "k2": true } },
+      "id_example_creator": { "k30": "value_example_creator", "k31": 10 },
+      "id_example_editor": { "k30": "value_example_editor", "k31": 11 },
+      "id_example_topics": { "k30": "value_example_topics", "k31": 9, "k9": { "k3": [
+        { "k1": "id_example_topics_0", "k2": "value_example_option_topics_0" }
+      ] } },
+      "id_example_status": { "k30": "value_example_status", "k31": 17, "k17": { "k3": [
+        { "k1": "id_example_status_0", "k2": "value_example_option_status_0" }
+      ] } }
+    },
+    "k4": [],
+    "k5": {
+      "id_example_member_1": { "k1": "id_example_member_1", "k2": "value_example_name_1(team)", "k7": "value_example_name_1" },
+      "id_example_member_2": { "k1": "id_example_member_2", "k2": "value_example_name_2(team)", "k7": "value_example_name_2" }
+    }
+  },
+  "query_result": {
+    "total": 2,
+    "has_more": true,
+    "next_cursor": "value_example_cursor",
+    "data_initing": false,
+    "mutation_json": "[[{\"t\":3028,\"v\":5,\"c\":{\"k1\":\"id_example_sheet\",\"k2\":{\"k1\":{\"id_example_row\":{\"k2\":[{\"k7\":[{\"k1\":\"id_example_member_1\"}],\"k30\":7,\"k100\":\"id_example_assignee\"},{\"k17\":[\"id_example_status_0\"],\"k30\":17,\"k100\":\"id_example_status\"},{\"k9\":[\"id_example_topics_0\"],\"k30\":9,\"k100\":\"id_example_topics\"}]}},\"k2\":{\"id_example_row\":{\"k1\":\"value_example_created_time\",\"k2\":\"id_example_member_2\",\"k31\":\"id_example_member_2\",\"k32\":\"value_example_modified_time\"}}}}}]]"
+  }
+}

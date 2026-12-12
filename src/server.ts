@@ -60,14 +60,15 @@ serveStdio(() => {
   process.stdin.once('end', () => authentication.close());
   server.registerTool('wecom_table_structure', { description: '获取子表、字段定义（含标题列标记）、视图筛选配置、记录总数及 revision；操作已有表先调此工具获取 ID。已知目标子表时可传 sheet_id（链接中的 tab）只查该子表，省略则查全部子表。', annotations,
     inputSchema: z.strictObject({ url, sheet_id: id.optional() }) }, (args, ctx) => run('wecom_table_structure', args, ctx, async client => ({ result: await client.structure(args.url, args.sheet_id) })));
-  server.registerTool('wecom_read_records', { description: '按子表分页读取记录，返回字段值及图片/附件 locator。读取整表可访问数据，忽略 URL 视图筛选，不下载文件。not_returned 表示服务端未返回（不等同于空值），unresolved 表示未解析出标准值（不等同于空值，也不代表服务端仍在计算）；遇 STALE_CURSOR 需从第一页重读。', annotations,
+  server.registerTool('wecom_read_records', { description: '按子表分页读取记录，返回字段值及图片/附件 locator。人员姓名见 users，按姓名筛选直接用 wecom_query_records。读取整表可访问数据，忽略 URL 视图筛选，不下载文件。not_returned 表示服务端未返回（不等同于空值），unresolved 表示未解析出标准值（不等同于空值，也不代表服务端仍在计算）；遇 STALE_CURSOR 需从第一页重读。', annotations,
     inputSchema: z.strictObject({ url, sheet_id: id, page_size: z.number().int().min(1).max(200).default(50),
       fields: z.array(id).min(1).max(500).optional(), cursor: z.string().max(16384).describe('原样传回上一页的 next_cursor。').optional(), include_text_fragments: includeTextFragments }) },
     (args, ctx) => run('wecom_read_records', args, ctx, async client => ({ result: await client.readRecords(args.url, args.sheet_id, args.page_size, args.fields, args.cursor, args.include_text_fragments) })));
-  server.registerTool('wecom_query_records', { description: '服务端按条件筛选并分页返回匹配记录，无需全表扫描。先查结构获取字段/选项 ID；TEXT 支持 eq（服务端相等，仅单行查询值）/contains（包含），SINGLE_SELECT 支持 eq（value 传选项 ID）。支持 and/or。后续页保持相同条件，fields 可省略以沿用上一页。忽略 URL 视图筛选。图片/附件返回可直接交给 wecom_download_asset 的完整 locator。遇 STALE_CURSOR 从第一页重新查询。', annotations,
+  server.registerTool('wecom_query_records', { description: '先查结构获取字段 ID，服务端按 and/or 条件分页筛选。处理人等 USER 用 eq 或 contains 匹配人员列表中的一人，CREATED_USER、MODIFIED_USER 用 eq。直接传姓名，查本人传 @me，无需先询问人员 ID 或逐行查找；同名时按 AMBIGUOUS_USER 返回的候选确认。SINGLE_SELECT 用 eq，MULTIPLE_SELECT 用 contains，均可传选项名称。TEXT 用 eq（单行）或 contains。忽略 URL 视图筛选。翻页保持条件，fields 可省略。遇 STALE_CURSOR 从第一页重查。图片/附件 locator 可直接下载。', annotations,
     inputSchema: z.strictObject({ url, sheet_id: id,
       filter: z.strictObject({ conjunction: z.enum(['and', 'or']).default('and'), conditions: z.array(z.strictObject({
-        field_id: id, operator: z.enum(['eq', 'contains']), value: z.string().min(1).max(4096),
+        field_id: id, operator: z.enum(['eq', 'contains']),
+        value: z.string().min(1).max(4096).describe('人员传完整姓名、显示名、字符串 ID 或 @me（当前登录人）。单选、多选传一个完整选项名或 ID。文本传查询原文。'),
       })).min(1).max(20) }), page_size: z.number().int().min(1).max(200).default(50),
       fields: z.array(id).min(1).max(500).optional(), cursor: z.string().max(16384).optional(), include_text_fragments: includeTextFragments }) },
     (args, ctx) => run('wecom_query_records', args, ctx, async client => ({ result: await client.queryRecords(args.url, args.sheet_id, args.filter, args.page_size, args.fields, args.cursor, args.include_text_fragments) })));

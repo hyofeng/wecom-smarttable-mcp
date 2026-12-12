@@ -73,6 +73,7 @@ export class WecomClient {
   async checkSession() {
     const result = await this.json('/cgi-bin/online_docs/user_info', {}, {});
     if (result.retcode !== 0 || result.login !== true || result.expired !== 0) throw new WecomError('AUTH_EXPIRED', '网页登录态未通过真实用户接口验证。');
+    return typeof result.tinyid === 'string' ? result.tinyid : undefined;
   }
 
   async chunk(docId: string, sheetId: string, start: number, count: number): Promise<Chunk> {
@@ -148,13 +149,13 @@ export class WecomClient {
     const doc = documentUrl(input);
     const position = cursor ? parseQueryCursor(cursor, doc.id, sheetId) : undefined;
     const includeFragments = includeTextFragments ?? position?.include_text_fragments ?? false;
-    await this.checkSession();
+    const currentUserId = await this.checkSession();
     const first = await this.chunk(doc.id, sheetId, 0, 1);
     if (position && position.revision !== first.revision) throw new WecomError('STALE_CURSOR', '查询期间表格版本变化，请从第一页重新查询。');
     const schema = await this.schema(doc.id, first);
     const selected = fields || position?.fields || schema.fields.map(f => f.id);
     const columns = selectFields(schema, selected);
-    const spec = querySpec(schema, filter);
+    const spec = querySpec(schema, filter, currentUserId);
     const fingerprint = queryFingerprint(spec, selected);
     if (position && position.fingerprint !== fingerprint) {
       throw new WecomError('INVALID_CURSOR', '查询游标与条件或字段选择不匹配。后续页须保持相同条件和字段；fields 可省略以沿用上一页。');
