@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { querySpec, parseQueryResult, queryFingerprint } from '../dist/query.js';
+import { querySpec, parseQueryResult, queryFingerprint, orderRecordsById } from '../dist/query.js';
 import { parseReadCursor, parseQueryCursor } from '../dist/cursor.js';
 import { presentRecord, selectFields } from '../dist/protocol.js';
 const fixture = JSON.parse(await readFile(new URL('fixtures/query-records.json', import.meta.url)));
@@ -132,6 +132,22 @@ test('真实按 ID 回读保留附件归属，查询 locator 不依赖整表分�
   const absent = parseQueryResult({ retcode: 0, result: fixture.missing_query_result }, fixture.sheet_id, 1);
   assert.equal(absent.total, 1); // 按 ID 查询的 total 是请求数量，不代表记录确实存在。
   assert.deepEqual(absent.records, []);
+  assert.deepEqual(orderRecordsById(absent, [fixture.record_id]).unavailableIds, [fixture.record_id]);
+});
+
+test('批量回读按请求顺序返回，单独标记未返回的 ID，拒绝额外记录、截断及计数异常', () => {
+  const page = parseQueryResult(response, fixture.sheet_id, 3);
+  const [a, b, c] = page.records;
+  const missing = 'id_example_missing';
+  const ids = [c.id, missing, b.id, a.id];
+  const batch = { ...page, total: ids.length, hasMore: false, nextCursor: '' };
+  const ordered = orderRecordsById(batch, ids);
+  assert.deepEqual(ordered.records, [c, b, a]);
+  assert.deepEqual(ordered.unavailableIds, [missing]);
+  assert.equal(ordered.raw, page.raw);
+  assert.throws(() => orderRecordsById({ ...batch, hasMore: true }, ids), e => e.code === 'PARSE_ERROR');
+  assert.throws(() => orderRecordsById({ ...batch, total: 3 }, ids), e => e.code === 'PARSE_ERROR');
+  assert.throws(() => orderRecordsById(batch, [a.id, b.id, missing, 'id_example_extra']), e => e.code === 'PARSE_ERROR');
 });
 
 test('查询游标保留字段选择，拒绝损坏数据及不匹配的文档/子表', () => {

@@ -7,7 +7,10 @@ import { dataDir } from '../dist/local.js';
 import { createHash } from 'node:crypto';
 
 // 私有目标文件：url、sheet_id、text_field_id、select_field_id、keyword。
-if (!process.argv[2]) throw new Error('Usage: node scripts/verify-query.mjs <private-target.json>');
+if (!process.argv[2] || process.argv.slice(3).some(arg => arg !== '--no-downloads')) {
+  throw new Error('Usage: node scripts/verify-query.mjs <private-target.json> [--no-downloads]');
+}
+const downloadFiles = !process.argv.includes('--no-downloads');
 const target = JSON.parse(await readFile(process.argv[2], 'utf8'));
 const client = new Client({ name: 'wecom-query-verifier', version: '0.4.0' });
 const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('dist/server.js')],
@@ -25,11 +28,15 @@ try {
   const structure = await call('wecom_table_structure', common);
   assert.equal(structure.structure_scope, 'single_sheet');
   assert.deepEqual(structure.sheets.map(sheet => sheet.id), [target.sheet_id]);
+  const sheet = structure.sheets[0];
   const all = []; let cursor;
   do {
     const page = await call('wecom_read_records', { ...common, page_size: 200, ...(cursor ? { cursor } : {}) });
+    assert.equal(page.revision, sheet.revision);
     all.push(...page.records); cursor = page.next_cursor;
   } while (cursor);
+  assert.equal(all.length, sheet.total_records_in_table);
+  assert.equal(new Set(all.map(row => row.id)).size, all.length);
   const text = { field_id: target.text_field_id, operator: 'contains', value: target.keyword };
   const sample = all.find(r => r.fields[text.field_id]?.text.includes(text.value)
     && r.fields[target.select_field_id]?.value?.length);
@@ -49,9 +56,15 @@ try {
       : (row.fields[select.field_id].value || []).includes(condition.value);
     const expected = all.filter(row => conjunction === 'and' ? conditions.every(c => matches(row, c)) : conditions.some(c => matches(row, c)))
       .map(row => row.id).sort();
+    const count = await call('wecom_query_records', { ...common, filter, count_only: true });
+    assert.equal(count.revision, sheet.revision);
+    assert.equal(count.count_only, true);
+    assert.equal(count.total_matching_records, expected.length);
+    for (const key of ['records', 'columns', 'next_cursor', 'has_more']) assert.equal(key in count, false);
     const actual = []; let pages = 0; let cursor;
     do {
       const page = await call('wecom_query_records', { ...common, filter, page_size: 31, ...(cursor ? { cursor } : {}) });
+      assert.equal(page.revision, sheet.revision);
       assert.equal(page.filter_execution, 'server');
       assert.equal(page.total_matching_records, expected.length);
       assert.equal(page.view_filter_applied, false);
@@ -59,7 +72,7 @@ try {
         for (const asset of cell.assets || []) {
           assert.deepEqual(asset.locator, { document_id: page.document_id, sheet_id: page.sheet_id,
             record_id: row.id, field_id: fieldId, asset_id: asset.id, source: 'record_query' });
-          if ((asset.kind === 'image' || asset.source === 'SS_File') && !downloadSamples.has(asset.kind)) {
+          if (downloadFiles && (asset.kind === 'image' || asset.source === 'SS_File') && !downloadSamples.has(asset.kind)) {
             downloadSamples.set(asset.kind, asset);
           }
         }
@@ -69,10 +82,22 @@ try {
       cursor = page.next_cursor;
       assert.equal(page.has_more, Boolean(cursor));
     } while (cursor);
-    assert.deepEqual(actual.sort(), expected);
+    actual.sort();
+    assert.ok(actual.length === expected.length && actual.every((id, i) => id === expected[i]), '查询与整表的记录 ID 集合不一致');
     assert.equal(new Set(actual).size, actual.length);
-    console.log(JSON.stringify({ case: name, matched: actual.length, pages, verified: true }));
+    console.log(JSON.stringify({ case: name, matched: actual.length, pages, count_verified: true, verified: true }));
   }
+  const wanted = all.slice(0, 100).reverse();
+  const details = await call('wecom_read_records', { ...common, record_ids: wanted.map(row => row.id),
+    fields: [text.field_id, select.field_id] });
+  assert.equal(details.revision, sheet.revision);
+  assert.equal(details.unavailable_record_ids.length, 0);
+  assert.equal(details.records.length, wanted.length);
+  assert.ok(details.records.every((row, i) => row.id === wanted[i].id
+    && row.fields[text.field_id].text === wanted[i].fields[text.field_id].text
+    && JSON.stringify(row.fields[select.field_id].value) === JSON.stringify(wanted[i].fields[select.field_id].value)),
+  '批量回读的顺序或内容与整表记录不一致');
+  console.log(JSON.stringify({ batch_verified: true, records: details.records.length, downloads_enabled: downloadFiles }));
   const filter = { conjunction: 'and', conditions: [text] };
   const first = await call('wecom_query_records', { ...common, filter, page_size: 1 });
   assert.ok(first.next_cursor);

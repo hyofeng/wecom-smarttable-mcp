@@ -1,4 +1,4 @@
-import { querySpec, queryFingerprint, parseQueryResult, type QueryFilter } from './query.js';
+import { querySpec, queryFingerprint, parseQueryResult, orderRecordsById, type QueryFilter } from './query.js';
 import { parseReadCursor, parseQueryCursor } from './cursor.js';
 import { request, type APIRequestContext } from 'playwright';
 import { lstat, readFile } from 'node:fs/promises';
@@ -150,8 +150,17 @@ export class WecomClient {
     return { document_id: doc.id, title: open.clientVars.title || open.clientVars.padTitle,
       record_scope: 'whole_table_accessible_to_current_user', view_filter_applied: false,
       structure_scope: sheetId === undefined ? 'all_sheets' : 'single_sheet',
-      note: 'wecom_read_records 按整张子表读取，wecom_query_records 仅应用显式查询条件；两者都不叠加 URL 视图筛选。服务端内容权限仍有效。',
+      note: 'wecom_read_records 按子表分页或指定记录 ID 读取，wecom_query_records 仅应用显式查询条件。两者都不叠加 URL 视图筛选。服务端内容权限仍有效。',
       sheets, other_entries: directory.filter((s: Raw) => s.type !== 'smartsheet').map((s: Raw) => ({ id: s.id, name: s.name, type: s.type })) };
+  }
+
+  private async querySheetData(docId: string, first: Chunk, params:
+    | { and_filter_specs: ReturnType<typeof querySpec>[]; limit: number; need_total: true; cursor?: string }
+    | { record_ids: string[]; limit: number; need_total: false }) {
+    const response = await this.json('/api/smartsheet/reader/query_sheet_data', {
+      sid: this.cookie('wedoc_sid'), wedoc_xsrf: this.cookie('low_login_enable'),
+    }, { pad_id: docId, sub_id: first.sheetId, version: first.revision, ...params });
+    return parseQueryResult(response, first.sheetId, params.limit);
   }
 
   async queryRecords(args: RecordRequest & { filter: QueryFilter; count_only?: boolean }) {
@@ -172,11 +181,8 @@ export class WecomClient {
     if (position && position.fingerprint !== fingerprint) {
       throw new WecomError('INVALID_CURSOR', '查询游标与条件或字段选择不匹配。后续页须保持相同条件和字段；fields 可省略以沿用上一页。');
     }
-    const response = await this.json('/api/smartsheet/reader/query_sheet_data', {
-      sid: this.cookie('wedoc_sid'), wedoc_xsrf: this.cookie('low_login_enable'),
-    }, { pad_id: doc.id, sub_id: sheetId, version: first.revision, and_filter_specs: [spec],
-      limit: pageSize, need_total: true, ...(position ? { cursor: position.token } : {}) });
-    const result = parseQueryResult(response, sheetId, pageSize);
+    const result = await this.querySheetData(doc.id, first, { and_filter_specs: [spec],
+      limit: pageSize, need_total: true, cursor: position?.token });
     const after = await this.chunk(doc.id, sheetId, 0, 1);
     if (after.revision !== first.revision) throw new WecomError('STALE_CURSOR', '查询期间表格版本变化，请从第一页重新查询。');
     const offset = (position?.offset || 0) + result.records.length;
@@ -197,37 +203,48 @@ export class WecomClient {
         'not_returned 不等同于空值，unresolved 不等同于完整派生值。'] };
   }
 
+  private async recordsById(docId: string, first: Chunk, ids: string[]) {
+    const result = await this.querySheetData(docId, first, { record_ids: ids, limit: ids.length, need_total: false });
+    return orderRecordsById(result, ids);
+  }
+
   async recordById(docId: string, sheetId: string, recordId: string) {
     const first = await this.chunk(docId, sheetId, 0, 1);
-    const response = await this.json('/api/smartsheet/reader/query_sheet_data', {
-      sid: this.cookie('wedoc_sid'), wedoc_xsrf: this.cookie('low_login_enable'),
-    }, { pad_id: docId, sub_id: sheetId, version: first.revision, record_ids: [recordId], need_total: false });
-    const result = parseQueryResult(response, sheetId, 1);
-    // 此模式的 total 是请求 ID 数量，即使记录已删除/不可读仍可能为 1。
-    requireData(result.total === 1 && !result.hasMore && result.records.every(row => row.id === recordId), '按 ID 回读返回了不匹配的记录或分页。');
+    const result = await this.recordsById(docId, first, [recordId]);
     return result.records.at(0);
   }
 
-  async readRecords(args: RecordRequest) {
+  async readRecords(args: RecordRequest & { record_ids?: string[] }) {
     const { doc, sheetId } = readTarget(args.url, args.sheet_id);
-    const { cursor, page_size: pageSize = 50 } = args;
+    const { cursor, page_size: pageSize = 50, record_ids: ids } = args;
     const position = cursor === undefined ? undefined : parseReadCursor(cursor, doc.id, sheetId);
     await this.checkSession();
-    const chunk = await this.chunk(doc.id, sheetId, position?.offset || 0, pageSize);
+    const chunk = await this.chunk(doc.id, sheetId, position?.offset || 0, ids ? 1 : pageSize);
     if (position && position.revision !== chunk.revision) throw new WecomError('STALE_CURSOR', '分页期间表格版本变化，请重新从第一页读取，避免漏行或重复行。');
     const schema = await this.schema(doc.id, chunk);
     const columns = selectFields(schema, args.fields, position?.fields);
     const selected = columns.map(field => field.id);
     const includeFragments = args.include_text_fragments ?? position?.include_text_fragments ?? false;
+    const base = { document_id: doc.id, sheet_id: sheetId, sheet_name: chunk.workbook.find(s => s.id === sheetId)?.name,
+      revision: chunk.revision, view_filter_applied: false, ignored_url_view_id: doc.url.searchParams.get('viewId'),
+      columns, text_fragments_included: includeFragments };
+    if (ids) {
+      const result = await this.recordsById(doc.id, chunk, ids);
+      const after = await this.chunk(doc.id, sheetId, 0, 1);
+      if (after.revision !== chunk.revision) throw new WecomError('DOCUMENT_CHANGED', '按 ID 读取期间表格版本变化，请重新读取。');
+      const source = { sheetId, raw: result.raw };
+      return { ...base, scope: 'requested_records_accessible_to_current_user', ordering: 'requested_record_ids',
+        requested_count: ids.length, returned_count: result.records.length, unavailable_record_ids: result.unavailableIds,
+        records: result.records.map(row => presentRecord(source, schema, row, doc.id, selected, includeFragments)),
+        has_more: false, next_cursor: null,
+        limitations: ['unavailable_record_ids 表示记录不存在或当前账号不可读取，不能据此判定已删除。', 'not_returned 不等同于空值，unresolved 不等同于完整派生值。'] };
+    }
     const records = chunk.records.map(row => presentRecord(chunk, schema, row, doc.id, selected, includeFragments));
     const nextOffset = Math.min(chunk.end + 1, chunk.total);
     const hasMore = nextOffset < chunk.total;
-    return { document_id: doc.id, sheet_id: sheetId, sheet_name: chunk.workbook.find(s => s.id === sheetId)?.name,
-      revision: chunk.revision, scope: 'whole_table_accessible_to_current_user', view_filter_applied: false,
-      ignored_url_view_id: doc.url.searchParams.get('viewId'), total_records: chunk.total,
+    return { ...base, scope: 'whole_table_accessible_to_current_user', total_records: chunk.total,
       range: { start_index: chunk.start, end_index_exclusive: chunk.start + records.length }, ordering: 'server_chunk_order_not_ui_row_number', returned_count: records.length,
-      columns, records, has_more: hasMore,
-      text_fragments_included: includeFragments,
+      records, has_more: hasMore,
       next_cursor: hasMore ? Buffer.from(JSON.stringify({ v: 3, document_id: doc.id, sheet_id: sheetId,
         offset: nextOffset, revision: chunk.revision, fields: selected,
         include_text_fragments: includeFragments })).toString('base64url') : null,

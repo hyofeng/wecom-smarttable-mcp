@@ -86,7 +86,7 @@ tool_timeout_sec = 1200
 | --- | --- |
 | `wecom_table_structure` | 获取全部或指定子表的字段定义（ID/名称/类型/标题列标记）、视图与筛选配置、记录总数及版本号（`revision`） |
 | `wecom_query_records` | 按人员、选项、文本或空值在服务端筛选，支持多值包含与排除、AND/OR 组合、只计数和分页 |
-| `wecom_read_records` | 按子表分页读取记录，可按 ID 或完整字段名选列，返回字段值及图片/附件 `locator` |
+| `wecom_read_records` | 按子表分页或按记录 ID 批量读详情，可按 ID 或完整字段名选列，返回字段值及图片/附件 `locator` |
 | `wecom_download_asset` | 校验 `locator` 所属记录与字段后下载单个原图或附件；小图片可选同时返回 MCP 图像 |
 | `wecom_create_table` | 在个人目录新建智能表格，回读并返回链接、默认表结构与初始记录数 |
 | `wecom_update_records` | 按 `record_id` 修改指定字段，并校验提交确认与回读结果 |
@@ -104,6 +104,7 @@ tool_timeout_sec = 1200
 - “有多少条问题还没分配处理人？”
 - “找出我负责的、状态为待处理或进行中、带图片的记录。”
 - “读取第一个子表前 20 条记录的问题描述、图片和附件。”
+- “只补查刚才结果里那两条记录的备注和附件。”
 - “翻到下一页，把这条记录里的报错原图下载下来看下。”
 - “找到这条记录的附件列表，下载里面的 PPTX 文件。”
 - “在个人目录新建一张项目排期表，把链接发我。”
@@ -115,7 +116,21 @@ tool_timeout_sec = 1200
 
 全量结构最多同时读取 4 张子表，返回顺序仍与子表目录一致。两个只读工具的 `fields` 接受字段 ID 或完整字段名，优先匹配 ID。同一列不能重复选择。`columns` 和记录中的字段按所选顺序返回，单元格仍以 ID 为键。翻页原样传回 `next_cursor`，可省略 `fields` 或传入解析到同一组 ID、顺序相同的字段。
 
-下载图片或附件时，传入记录中的完整 `locator` 与同一表格链接。整表读取返回的定位器包含真实来源分页范围；查询返回的定位器标记 `source: "record_query"`，下载时直接按记录 ID 回读核实归属，无需再遍历整表。两种定位器都不是界面行号，跨会话可重新校验；若原分页范围已不含该记录，可重新读取或查询记录获取定位器。
+下载图片或附件时，传入记录中的完整 `locator` 与同一表格链接。整表读取返回的定位器包含真实来源分页范围。查询和按记录 ID 读取返回的定位器标记 `source: "record_query"`，下载时直接按记录 ID 回读核实归属，无需再遍历整表。两种定位器都可以跨会话重新校验。若原分页范围已不含该记录，可按记录 ID 补查最新的定位器。
+
+## 按记录 ID 补查详情
+
+先用 `fields` 读取需要浏览的列，再将结果里的 `records[].id` 传给 `wecom_read_records`，可以跨页选取记录并更换返回字段。
+
+```json
+{
+  "url": "<带 tab 的智能表格链接>",
+  "record_ids": ["<记录 ID A>", "<记录 ID B>"],
+  "fields": ["备注", "附件"]
+}
+```
+
+一次传 1–200 个不重复的记录 ID，省略 `page_size` 和 `cursor`。返回当前版本的可读记录，顺序与请求一致。`requested_count` 和 `returned_count` 分别表示请求数和实际返回数。缺失或当前账号不可读取的记录列入 `unavailable_record_ids`，不能据此判断已删除。若表格在补查期间发生变化，工具返回 `DOCUMENT_CHANGED`。
 
 ## 按条件检索记录
 
@@ -184,9 +199,9 @@ tool_timeout_sec = 1200
 ## 读取范围与附件下载
 
 - **文档类型**：支持 `/smartsheet/` 智能表格；传入 `/sheet/` 普通在线表格会返回 `UNSUPPORTED_TYPE`。
-- **读取范围**：`wecom_read_records` 始终按当前用户在整张子表中的可访问范围分页，**忽略 URL 中的 `viewId` 及任何视图筛选条件**（视图的筛选配置可在 `wecom_table_structure` 返回值中查看）。条件查询请使用 `wecom_query_records`，仅应用显式传入的条件。
+- **读取范围**：`wecom_read_records` 默认按当前用户可访问的整张子表分页，传 `record_ids` 时只返回指定记录。读取和查询均**忽略 URL 中的 `viewId` 及视图筛选条件**，视图配置可用 `wecom_table_structure` 查看。条件查询请使用 `wecom_query_records`，仅应用显式传入的条件。
 - **分页与游标**：每页 1–200 条（默认 50），返回总记录数、当前页范围、返回条数、`has_more` 及 `next_cursor`。翻页中途若子表版本变化会返回 `STALE_CURSOR`，需从第一页重读以免遗漏或重复。分页范围不等于界面行号，记录顺序也不保证与界面视图排序一致。
-- **输出大小限制**：单次工具 JSON 响应上限为 1 MiB。默认省略原始富文本片段，确需时设置 `include_text_fragments: true`；仍超限时可调小 `page_size` 或通过 `fields` 仅选择所需字段（字段过滤在本机完成，底层分块接口仍按页拉取整行数据）。
+- **输出大小限制**：单次工具 JSON 响应上限为 1 MiB。默认省略原始富文本片段，确需时设置 `include_text_fragments: true`。超限时可减小 `page_size`、分批传入 `record_ids` 或通过 `fields` 仅选择所需字段。字段过滤在本机完成，上游仍会返回整行数据。
 - **缺失值与派生值**：`not_returned` 表示服务端未下发该单元格（不等同于空值）；`unresolved` 表示未解析出标准字段值（不等同于空值，也不代表服务端仍在计算；部分派生字段可能同时附带 `computed_result`）。
 - **图片与附件**：仅识别字段类型为 `IMAGE` / `ATTACHMENT` 的文件，正文中的普通 URL 保持为文本，不会当作附件下载。开启 `inline_image: true` 时，4 MiB 以内且格式支持的图片会同时返回 MCP image 载荷，所有下载文件均保存在本机并返回本地路径。
 - **附件类型支持**：直接上传的 `SS_File` 附件支持下载原始文件；微盘（`Wedrive`）附件目前仅支持识别无权限状态（`ATTACHMENT_ACCESS_DENIED`），有权限的微盘文件下载暂未支持，遇到未适配的响应页面会直接报错，不会把预览网页当成附件保存。
@@ -241,7 +256,12 @@ git config --local core.hooksPath .githooks
      "fields": ["field_id_from_structure"]
    }
    ```
-2. **专用表写入验证**（仅限专门用于测试的智能表格，勿填入业务表）：
+2. **查询、计数与按 ID 回读验证**
+   ```sh
+   node scripts/verify-query.mjs /本机私有目录/query-target.json --no-downloads
+   ```
+   配置包含 `url`、`sheet_id`、`text_field_id`、`select_field_id`、`keyword`。选用能命中至少 32 条记录的关键词以覆盖翻页。脚本会读取整张子表作为对照，`--no-downloads` 保留附件定位检查，省略此参数会下载样本文件验证内容。
+3. **专用表写入验证**（仅限专门用于测试的智能表格，勿填入业务表）：
    ```json
    {
      "allow_test_writes": true,
@@ -253,7 +273,7 @@ git config --local core.hooksPath .githooks
    node scripts/verify-write.mjs /本机私有目录/write-config.json
    ```
    传入 `url` 时会校验表名完全一致，不传 `url` 时自动新建测试表。若中途报错，请先查看私有目录下的报告，不要对结果未知的写操作直接重跑。
-3. **整表移入回收站验证**（需使用另一张单独授权删除的测试表）：
+4. **整表移入回收站验证**（需使用另一张单独授权删除的测试表）：
    ```json
    {
      "allow_test_delete": true,

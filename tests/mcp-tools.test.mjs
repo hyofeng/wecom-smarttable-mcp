@@ -45,6 +45,7 @@ test('真实 stdio MCP 公布十一个工具，删除入口拒绝标题和永久
       { field_name: '处理人', operator: 'is_empty' }, { field_name: '状态', operator: 'not_in', value: ['已完成'] },
     ] } };
     for (const [name, args] of [['wecom_read_records', byName],
+      ['wecom_read_records', { ...byName, record_ids: [identity.record_id] }],
       ['wecom_query_records', counts],
       ['wecom_query_records', { ...byName, filter: { conditions: [condition] } }]]) {
       const result = await client.callTool({ name, arguments: args });
@@ -52,6 +53,10 @@ test('真实 stdio MCP 公布十一个工具，删除入口拒绝标题和永久
     }
     for (const extra of [{ cursor: '' }, { page_size: 1 }, { fields: ['标题'] }, { include_text_fragments: true }]) {
       await rejectsBeforeLogin(client, 'wecom_query_records', { ...counts, ...extra });
+    }
+    for (const extra of [{ cursor: '' }, { page_size: 1 }, { record_ids: [] },
+      { record_ids: [identity.record_id, identity.record_id] }, { record_ids: Array.from({ length: 201 }, (_, i) => 'id_example_' + i) }]) {
+      await rejectsBeforeLogin(client, 'wecom_read_records', { ...byName, record_ids: [identity.record_id], ...extra });
     }
     for (const invalid of [{ ...condition, field_id: identity.field_id }, { ...condition, operator: 'is_empty' },
       { ...condition, operator: 'in' }, { ...condition, value: ['@me'] }, { ...condition, value: 123 }, { operator: 'is_empty' }]) {

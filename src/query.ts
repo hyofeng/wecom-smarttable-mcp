@@ -134,3 +134,19 @@ export function parseQueryResult(response: any, sheetId: string, limit: number) 
     && (result.has_more ? records.length > 0 && result.next_cursor.length > 0 : result.next_cursor === ''), '筛选查询数量或游标不完整。');
   return { records, raw: delta, total: result.total as number, hasMore: result.has_more as boolean, nextCursor: result.next_cursor as string };
 }
+
+export function orderRecordsById(result: ReturnType<typeof parseQueryResult>, requested: string[]) {
+  // 按 ID 查询时 total 是请求数量，记录映射可能缺项，也不保证与请求顺序一致。
+  const ids = new Set(requested);
+  requireData(result.total === ids.size && !result.hasMore && result.records.every(row => ids.has(row.id)),
+    '按 ID 回读的记录范围、总数或分页状态不匹配。');
+  const byId = new Map(result.records.map(row => [row.id, row]));
+  const records = [];
+  const unavailableIds = [];
+  for (const id of requested) {
+    const row = byId.get(id);
+    if (row) records.push(row);
+    else unavailableIds.push(id);
+  }
+  return { records, unavailableIds, raw: result.raw };
+}

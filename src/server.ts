@@ -62,7 +62,7 @@ function toolRunner(server: McpServer, authentication: AuthenticatedRequests) {
       if (isInputRequiredResult(outcome)) return outcome;
       const { result, image } = outcome;
       const text = JSON.stringify(result);
-      if (Buffer.byteLength(text) > 1024 * 1024) throw new WecomError('RESULT_TOO_LARGE', '本页结果超过 1 MiB，请减小 page_size 或选择更少字段；没有静默截断。');
+      if (Buffer.byteLength(text) > 1024 * 1024) throw new WecomError('RESULT_TOO_LARGE', '结果超过 1 MiB，请减少所选字段、每页条数或单次读取的记录 ID 数量。没有静默截断。');
       return { content: [{ type: 'text' as const, text }, ...(image ? [image] : [])], structuredContent: result };
     } catch (error) {
       const result = { error: failure(error) };
@@ -81,8 +81,11 @@ serveStdio(() => {
   process.stdin.once('end', () => authentication.close());
   server.registerTool('wecom_table_structure', { description: '获取子表、字段定义（含标题列标记）、视图筛选配置、记录总数及 revision；修改已有表先调此工具获取 ID。已知目标子表时可传 sheet_id（链接中的 tab）只查该子表，省略则查全部子表。', annotations,
     inputSchema: z.strictObject({ url, sheet_id: id.optional() }) }, (args, ctx) => run('wecom_table_structure', args, ctx, async client => ({ result: await client.structure(args.url, args.sheet_id) })));
-  server.registerTool('wecom_read_records', { description: '按子表分页读取记录，返回字段值及图片/附件 locator。人员姓名见 users，按姓名筛选直接用 wecom_query_records。读取整表可访问数据，忽略 URL 视图筛选，不下载文件。not_returned 表示服务端未返回（不等同于空值），unresolved 表示未解析出标准值（不等同于空值，也不代表服务端仍在计算）；遇 STALE_CURSOR 需从第一页重读。', annotations,
-    inputSchema: z.strictObject(recordInput) },
+  server.registerTool('wecom_read_records', { description: '按子表分页读取，或传 record_ids 按指定顺序补查详情。不可读或不存在的记录列入 unavailable_record_ids。返回字段值及图片/附件 locator，不下载文件。姓名见 users，按姓名筛选用 wecom_query_records。忽略 URL 视图筛选。not_returned 不等于空值，unresolved 表示未解析出标准值。遇 STALE_CURSOR 从第一页重读。', annotations,
+    inputSchema: z.strictObject({ ...recordInput,
+      record_ids: z.array(id).min(1).max(200).optional().describe('从读取或查询结果取 1–200 个不重复的记录 ID。不可传界面行号，不与分页参数混用。') })
+      .refine(a => !a.record_ids || (a.cursor === undefined && a.page_size === undefined), 'record_ids 不与 cursor 或 page_size 同时使用。')
+      .refine(a => !a.record_ids || new Set(a.record_ids).size === a.record_ids.length, 'record_ids 中的 ID 不能重复。') },
     (args, ctx) => run('wecom_read_records', args, ctx, async client => ({ result: await client.readRecords(args) })));
   server.registerTool('wecom_query_records', { description: '服务端按 and/or 筛选，传字段 ID 或完整字段名。处理人、创建人和最后编辑人用 eq，直接传姓名，查本人传 @me，无需先问 ID。重名按 AMBIGUOUS_USER 候选确认。单选用 eq，多选用 contains。人员和选项均支持 in（任一）和 not_in（排除任一）。文本用 eq（单行）或 contains。普通人员、选项、文本、图片和附件支持 is_empty/is_not_empty。只问数量用 count_only。忽略 URL 视图筛选。翻页保持条件，遇 STALE_CURSOR 从第一页重查。图片/附件 locator 可直接下载。', annotations,
     inputSchema: z.strictObject({ ...recordInput,
