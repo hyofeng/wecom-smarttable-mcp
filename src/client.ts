@@ -154,16 +154,18 @@ export class WecomClient {
       sheets, other_entries: directory.filter((s: Raw) => s.type !== 'smartsheet').map((s: Raw) => ({ id: s.id, name: s.name, type: s.type })) };
   }
 
-  async queryRecords(args: RecordRequest & { filter: QueryFilter }) {
+  async queryRecords(args: RecordRequest & { filter: QueryFilter; count_only?: boolean }) {
     const { doc, sheetId } = readTarget(args.url, args.sheet_id);
-    const { filter, cursor, page_size: pageSize = 50 } = args;
+    const { filter, cursor, count_only: countOnly = false } = args;
+    // 沿用已验证的分页协议，计数时只向上游请求最小页，不向客户端返回明细。
+    const pageSize = countOnly ? 1 : args.page_size ?? 50;
     const position = cursor === undefined ? undefined : parseQueryCursor(cursor, doc.id, sheetId);
     const includeFragments = args.include_text_fragments ?? position?.include_text_fragments ?? false;
     const currentUserId = await this.checkSession();
     const first = await this.chunk(doc.id, sheetId, 0, 1);
     if (position && position.revision !== first.revision) throw new WecomError('STALE_CURSOR', '查询期间表格版本变化，请从第一页重新查询。');
     const schema = await this.schema(doc.id, first);
-    const columns = selectFields(schema, args.fields, position?.fields);
+    const columns = countOnly ? [] : selectFields(schema, args.fields, position?.fields);
     const selected = columns.map(field => field.id);
     const spec = querySpec(schema, filter, currentUserId);
     const fingerprint = queryFingerprint(spec, selected);
@@ -179,12 +181,13 @@ export class WecomClient {
     if (after.revision !== first.revision) throw new WecomError('STALE_CURSOR', '查询期间表格版本变化，请从第一页重新查询。');
     const offset = (position?.offset || 0) + result.records.length;
     requireData(result.hasMore ? offset < result.total && result.nextCursor !== position?.token : offset === result.total, '筛选查询累计数量与总数不符。');
-    const source = { sheetId, raw: result.raw };
-    return { document_id: doc.id, sheet_id: sheetId, revision: first.revision,
+    const summary = { document_id: doc.id, sheet_id: sheetId, revision: first.revision,
       filter_applied: true, filter_execution: 'server', filter, view_filter_applied: false,
       ignored_url_view_id: doc.url.searchParams.get('viewId'), scope: 'matching_records_accessible_to_current_user',
-      total_matching_records: result.total, returned_count: result.records.length,
-      columns,
+      total_matching_records: result.total };
+    if (countOnly) return { ...summary, count_only: true };
+    const source = { sheetId, raw: result.raw };
+    return { ...summary, returned_count: result.records.length, columns,
       records: result.records.map(row => presentRecord(source, schema, row, doc.id, selected, includeFragments)),
       text_fragments_included: includeFragments,
       has_more: result.hasMore, next_cursor: result.hasMore ? Buffer.from(JSON.stringify({ v: 4, document_id: doc.id,

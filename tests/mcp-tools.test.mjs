@@ -6,6 +6,14 @@ import { tmpdir } from 'node:os';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
+async function rejectsBeforeLogin(client, name, args) {
+  try {
+    const result = await client.callTool({ name, arguments: args });
+    assert.equal(result.isError, true);
+    assert.notEqual(result.structuredContent?.error?.code, 'LOGIN_REQUIRED');
+  } catch (error) { assert.equal(error.code, -32602); }
+}
+
 test('真实 stdio MCP 公布十一个工具，删除入口拒绝标题和永久删除参数', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'wecom-tool-contract-'));
   const client = new Client({ name: 'wecom-tool-contract', version: '0.4.0' });
@@ -25,7 +33,7 @@ test('真实 stdio MCP 公布十一个工具，删除入口拒绝标题和永久
     assert.equal(query.annotations.readOnlyHint, true);
     assert.equal(query.inputSchema.additionalProperties, false);
     const queryValue = query.inputSchema.properties.filter.properties.conditions.items.properties.value;
-    assert.equal(queryValue.type, 'string');
+    assert.deepEqual(queryValue.anyOf.map(v => v.type), ['string', 'array']);
     assert.match(queryValue.description, /姓名/);
     assert.match(queryValue.description, /@me/);
     const identity = { document_id: 'id_example_document', sheet_id: 'id_example_sheet', record_id: 'id_example_record',
@@ -33,10 +41,21 @@ test('真实 stdio MCP 公布十一个工具，删除入口拒绝标题和永久
     const url = 'https://doc.weixin.qq.com/smartsheet/id_example_document';
     const byName = { url: url + '?tab=id_example_sheet', fields: ['标题', '状态'] };
     const condition = { field_name: '处理人', operator: 'eq', value: '@me' };
+    const counts = { url: byName.url, count_only: true, filter: { conditions: [
+      { field_name: '处理人', operator: 'is_empty' }, { field_name: '状态', operator: 'not_in', value: ['已完成'] },
+    ] } };
     for (const [name, args] of [['wecom_read_records', byName],
+      ['wecom_query_records', counts],
       ['wecom_query_records', { ...byName, filter: { conditions: [condition] } }]]) {
       const result = await client.callTool({ name, arguments: args });
       assert.equal(result.structuredContent.error.code, 'LOGIN_REQUIRED', '带 tab 的链接和中文字段名通过 MCP 入参校验');
+    }
+    for (const extra of [{ cursor: '' }, { page_size: 1 }, { fields: ['标题'] }, { include_text_fragments: true }]) {
+      await rejectsBeforeLogin(client, 'wecom_query_records', { ...counts, ...extra });
+    }
+    for (const invalid of [{ ...condition, field_id: identity.field_id }, { ...condition, operator: 'is_empty' },
+      { ...condition, operator: 'in' }, { ...condition, value: ['@me'] }, { ...condition, value: 123 }, { operator: 'is_empty' }]) {
+      await rejectsBeforeLogin(client, 'wecom_query_records', { ...byName, filter: { conditions: [invalid] } });
     }
     for (const locator of [{ ...identity, source: 'record_query' }, { ...identity, chunk_start: 0, chunk_size: 1 }]) {
       const result = await client.callTool({ name: 'wecom_download_asset', arguments: { url, locator } });
@@ -50,21 +69,13 @@ test('真实 stdio MCP 公布十一个工具，删除入口拒绝标题和永久
     assert.equal('title' in removal.inputSchema.properties, false);
     assert.equal('permanent' in removal.inputSchema.properties, false);
     for (const args of [{ title: 'value_example_title' }, { document_id: 'id_example_document', permanent: true }]) {
-      try {
-        const result = await client.callTool({ name: 'wecom_delete_table', arguments: args });
-        assert.equal(result.isError, true);
-        assert.notEqual(result.structuredContent?.error?.code, 'LOGIN_REQUIRED');
-      } catch (error) { assert.equal(error.code, -32602); }
+      await rejectsBeforeLogin(client, 'wecom_delete_table', args);
     }
     for (const locator of [
       { ...identity, source: 'record_query', chunk_start: 0, chunk_size: 1 },
       { ...identity, source: 'value_example_unknown_source' }, { ...identity, chunk_start: 0 },
     ]) {
-      try {
-        const result = await client.callTool({ name: 'wecom_download_asset', arguments: { url, locator } });
-        assert.equal(result.isError, true);
-        assert.notEqual(result.structuredContent?.error?.code, 'LOGIN_REQUIRED');
-      } catch (error) { assert.equal(error.code, -32602); }
+      await rejectsBeforeLogin(client, 'wecom_download_asset', { url, locator });
     }
     assert.equal(stderr, '');
   } finally {

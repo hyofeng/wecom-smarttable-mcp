@@ -3,6 +3,7 @@ import { McpServer, isInputRequiredResult, type ServerContext } from '@modelcont
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 import { WecomClient } from './client.js';
+import { queryOperators } from './query.js';
 import { downloadAsset } from './assets.js';
 import { failure, WecomError } from './errors.js';
 import { AuthenticatedRequests } from './authenticated.js';
@@ -36,11 +37,18 @@ const recordInput = {
   cursor: z.string().max(16384).optional().describe('原样传回上一页的 next_cursor。'),
   include_text_fragments: includeTextFragments,
 };
+const filterValue = z.string().min(1).max(4096);
 const queryCondition = z.strictObject({
   field_id: id.optional(), field_name: fieldName.optional().describe('完整字段名，与 field_id 二选一。'),
-  operator: z.enum(['eq', 'contains']),
-  value: z.string().min(1).max(4096).describe('人员传完整姓名、显示名、字符串 ID 或 @me（当前登录人）。单选、多选传一个完整选项名或 ID。文本传查询原文。'),
-}).refine(c => (c.field_id === undefined) !== (c.field_name === undefined), 'field_id 和 field_name 须提供且仅提供一个。');
+  operator: z.enum(queryOperators),
+  value: z.union([filterValue, z.array(filterValue).min(1).max(20)]).optional()
+    .describe('人员传完整姓名、显示名、字符串 ID 或 @me（当前登录人），选项传完整名称或 ID。eq/contains 用单个字符串，in/not_in 用数组，空值条件省略 value。'),
+}).refine(c => (c.field_id === undefined) !== (c.field_name === undefined), 'field_id 和 field_name 须提供且仅提供一个。')
+  .refine(c => {
+    if (c.operator === 'is_empty' || c.operator === 'is_not_empty') return c.value === undefined;
+    if (c.operator === 'in' || c.operator === 'not_in') return Array.isArray(c.value);
+    return typeof c.value === 'string';
+  }, 'eq/contains 用单个字符串，in/not_in 用字符串数组，is_empty/is_not_empty 省略 value。');
 
 function toolRunner(server: McpServer, authentication: AuthenticatedRequests) {
   const writes = new WriteQueue();
@@ -76,9 +84,12 @@ serveStdio(() => {
   server.registerTool('wecom_read_records', { description: '按子表分页读取记录，返回字段值及图片/附件 locator。人员姓名见 users，按姓名筛选直接用 wecom_query_records。读取整表可访问数据，忽略 URL 视图筛选，不下载文件。not_returned 表示服务端未返回（不等同于空值），unresolved 表示未解析出标准值（不等同于空值，也不代表服务端仍在计算）；遇 STALE_CURSOR 需从第一页重读。', annotations,
     inputSchema: z.strictObject(recordInput) },
     (args, ctx) => run('wecom_read_records', args, ctx, async client => ({ result: await client.readRecords(args) })));
-  server.registerTool('wecom_query_records', { description: '服务端按 and/or 条件分页筛选，传字段 ID 或完整字段名。处理人等 USER 用 eq 或 contains 匹配人员列表中的一人，CREATED_USER、MODIFIED_USER 用 eq。直接传姓名，查本人传 @me，无需先询问人员 ID 或逐行查找；同名时按 AMBIGUOUS_USER 返回的候选确认。SINGLE_SELECT 用 eq，MULTIPLE_SELECT 用 contains，均可传选项名称。TEXT 用 eq（单行）或 contains。忽略 URL 视图筛选。翻页保持条件，fields 可省略。遇 STALE_CURSOR 从第一页重查。图片/附件 locator 可直接下载。', annotations,
+  server.registerTool('wecom_query_records', { description: '服务端按 and/or 筛选，传字段 ID 或完整字段名。处理人、创建人和最后编辑人用 eq，直接传姓名，查本人传 @me，无需先问 ID。重名按 AMBIGUOUS_USER 候选确认。单选用 eq，多选用 contains。人员和选项均支持 in（任一）和 not_in（排除任一）。文本用 eq（单行）或 contains。普通人员、选项、文本、图片和附件支持 is_empty/is_not_empty。只问数量用 count_only。忽略 URL 视图筛选。翻页保持条件，遇 STALE_CURSOR 从第一页重查。图片/附件 locator 可直接下载。', annotations,
     inputSchema: z.strictObject({ ...recordInput,
-      filter: z.strictObject({ conjunction: z.enum(['and', 'or']).default('and'), conditions: z.array(queryCondition).min(1).max(20) }) }) },
+      count_only: z.boolean().optional().describe('仅返回命中总数和查询信息，不返回明细。此时省略分页、选列和富文本参数。'),
+      filter: z.strictObject({ conjunction: z.enum(['and', 'or']).default('and'), conditions: z.array(queryCondition).min(1).max(20) }) })
+      .refine(a => !a.count_only || (a.cursor === undefined && a.page_size === undefined && !a.fields && !a.include_text_fragments),
+        'count_only 查询不使用 cursor、page_size、fields 或富文本片段。') },
     (args, ctx) => run('wecom_query_records', args, ctx, async client => ({ result: await client.queryRecords(args) })));
   server.registerTool('wecom_download_asset', { description: '按记录返回的完整 locator 下载单个原图或附件到本机（需传同一表格链接，不支持下载正文普通 URL）。默认不内联图片，inline_image=true 时对不超过 4 MiB、且格式受支持的图片同时返回 MCP 图像。',
     annotations: { ...annotations, readOnlyHint: false },

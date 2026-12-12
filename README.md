@@ -85,7 +85,7 @@ tool_timeout_sec = 1200
 | 工具 | 用途 |
 | --- | --- |
 | `wecom_table_structure` | 获取全部或指定子表的字段定义（ID/名称/类型/标题列标记）、视图与筛选配置、记录总数及版本号（`revision`） |
-| `wecom_query_records` | 按人员姓名、当前登录人、单选或多选名称、文本在服务端筛选，支持 AND/OR 组合和分页 |
+| `wecom_query_records` | 按人员、选项、文本或空值在服务端筛选，支持多值包含与排除、AND/OR 组合、只计数和分页 |
 | `wecom_read_records` | 按子表分页读取记录，可按 ID 或完整字段名选列，返回字段值及图片/附件 `locator` |
 | `wecom_download_asset` | 校验 `locator` 所属记录与字段后下载单个原图或附件；小图片可选同时返回 MCP 图像 |
 | `wecom_create_table` | 在个人目录新建智能表格，回读并返回链接、默认表结构与初始记录数 |
@@ -101,6 +101,8 @@ tool_timeout_sec = 1200
 - “先看下这个智能表格有哪些子表、字段和视图：`<链接>`”
 - “找出处理人是张三、状态为待处理的条目。”
 - “查一下分给我的问题，只返回问题描述和状态。”
+- “有多少条问题还没分配处理人？”
+- “找出我负责的、状态为待处理或进行中、带图片的记录。”
 - “读取第一个子表前 20 条记录的问题描述、图片和附件。”
 - “翻到下一页，把这条记录里的报错原图下载下来看下。”
 - “找到这条记录的附件列表，下载里面的 PPTX 文件。”
@@ -126,15 +128,16 @@ tool_timeout_sec = 1200
   "filter": {
     "conjunction": "and",
     "conditions": [
-      { "field_name": "处理人", "operator": "eq", "value": "张三" },
-      { "field_name": "状态", "operator": "eq", "value": "待处理" }
+      { "field_name": "处理人", "operator": "eq", "value": "@me" },
+      { "field_name": "状态", "operator": "in", "value": ["待处理", "进行中"] },
+      { "field_name": "截图", "operator": "is_not_empty" }
     ]
   },
   "page_size": 50
 }
 ```
 
-| 字段 | 运算符 | `value` |
+| 字段 | 单值运算符 | 单个查询值 |
 | --- | --- | --- |
 | 人员 `USER` | `eq` 或 `contains` | 完整姓名、完整显示名、字符串形式的人员 ID 或 `@me`。匹配人员列表中的一人，姓名不做子串匹配 |
 | 创建人 `CREATED_USER`、最后编辑人 `MODIFIED_USER` | `eq` | 与人员字段相同 |
@@ -145,9 +148,12 @@ tool_timeout_sec = 1200
 - 查“我负责的”时，将处理人条件的 `value` 设为 `"@me"`。工具使用本次会话校验返回的账号 ID，无需提供自己的姓名或 ID。人员 ID 必须用字符串传入，以免大整数丢失精度。
 - 姓名只在当前子表返回的人员信息中精确匹配，不查询企业通讯录。无法解析时返回 `UNKNOWN_USER`，同名时返回 `AMBIGUOUS_USER` 和匹配的 `error.details.candidates`，可用完整显示名或 ID 消歧。选项按所在字段解析，未知或重名分别返回 `UNKNOWN_OPTION`、`AMBIGUOUS_OPTION`。名称查询仅用于筛选，写入规则保持不变。
 - 读取与查询保留人员字段的原始 `value`，并在有人员值时返回 `users` 数组，每项含 `id` 和 `name`。缺少对应姓名时 `name` 为 `null`。普通分块可能缺少行级最后编辑人，工具不会用单个单元格的编辑人推断。
-- 一次可传 1–20 个条件，通过 `and` 或 `or` 连接。要匹配多个人或多个选项，每个值使用一个条件。不支持的字段或运算符会明确报错。
+- 一次可传 1–20 个条件，通过 `and` 或 `or` 连接。不支持的字段或运算符会明确报错。
+- 人员、创建人、最后编辑人、单选和多选支持 `in` 和 `not_in`，`value` 为 1–20 个字符串组成的数组。`in` 匹配任意一项，`not_in` 排除命中任意一项的记录。空白也可能符合排除条件，若要求已分配且不属于某些处理人，可同时加 `is_not_empty`。
+- `USER`、`SINGLE_SELECT`、`MULTIPLE_SELECT`、`TEXT`、`IMAGE` 和 `ATTACHMENT` 支持 `is_empty` / `is_not_empty`，此时省略 `value`。空值由服务端筛选，不能通过普通读取里的 `not_returned` 判断。
+- 只问数量时传 `count_only: true` 和 `filter`，省略 `fields`、`page_size`、`cursor` 和富文本设置。工具向服务端请求 1 条的最小页并核对总数及版本，返回 `total_matching_records` 和查询信息，省去明细及游标。
 - 含换行查询值的文本 `eq` 在真实接口中出现与读取值不一致的结果，当前拒绝此用法；可使用单行关键词 `contains`。
-- 返回 `total_matching_records`、`records`、`has_more`、`next_cursor`。每页默认 50 条，最多 200 条；翻页时继续传入同一条件并原样传回游标，`fields` 可省略以沿用上一页，显式传入时必须保持一致。版本变化返回 `STALE_CURSOR`，需从第一页重查；损坏或不匹配的游标返回 `INVALID_CURSOR`。
+- 分页查询返回 `total_matching_records`、`records`、`has_more`、`next_cursor`。每页默认 50 条，最多 200 条。翻页时保持条件并原样传回游标，省略 `fields` 会沿用上一页。版本变化返回 `STALE_CURSOR`，需从第一页重查。损坏或不匹配的游标返回 `INVALID_CURSOR`。
 - 查询不叠加 URL `viewId`、个人或保存的视图筛选。接口异常会明确失败，不自动改成全表扫描。
 - 字段值沿用读取工具的格式，`fields` 在本机选择输出字段。默认只返回正文、状态、选项、链接与文件定位等信息，省略原始富文本 `fragments`；确需片段时传 `include_text_fragments: true`，后续页会自动沿用该设置。图片/附件的完整 `locator` 可直接交给 `wecom_download_asset`。
 - 条件查询从 npm `0.5.0` 起提供；按子表获取结构、查询结果直接下载、翻页沿用字段及默认省略原始片段从 `0.6.0` 起提供。升级后请重新从第一页开始读取，不复用旧版游标。

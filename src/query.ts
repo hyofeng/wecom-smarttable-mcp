@@ -2,9 +2,16 @@ import { createHash } from 'node:crypto';
 import { requireData, WecomError } from './errors.js';
 import { fieldByName, parseJson, type Field, type Schema } from './protocol.js';
 
+export const queryOperators = ['eq', 'contains', 'in', 'not_in', 'is_empty', 'is_not_empty'] as const;
+interface QueryCondition {
+  field_id?: string;
+  field_name?: string;
+  operator: typeof queryOperators[number];
+  value?: string | string[];
+}
 export interface QueryFilter {
   conjunction: 'and' | 'or';
-  conditions: { field_id?: string; field_name?: string; operator: 'eq' | 'contains'; value: string }[];
+  conditions: QueryCondition[];
 }
 
 function resolveUserId(schema: Schema, value: string, currentUserId?: string) {
@@ -34,46 +41,60 @@ function resolveOptionId(field: Field, value: string) {
   return candidates[0].id;
 }
 
+function conditionSpec(schema: Schema, condition: QueryCondition, currentUserId?: string) {
+  const { field_id, field_name, operator, value } = condition;
+  if ((field_id === undefined) === (field_name === undefined)) {
+    throw new WecomError('INVALID_ARGUMENT', '每个查询条件须且只能提供 field_id 或 field_name 其中一个。');
+  }
+  const field = field_name !== undefined ? fieldByName(schema, field_name) : schema.fields.find(f => f.id === field_id);
+  if (!field) throw new WecomError('UNKNOWN_FIELD', '查询条件包含不存在或不可读取的字段 ID。');
+  const type = field.type_code;
+  const common = { fieldId: field.id, filterKeyType: type };
+  const unsupported = () => new WecomError('UNSUPPORTED_FILTER', '此字段类型不支持指定的筛选操作，请核对字段类型和运算符。',
+    { field_id: field.id, field_type: field.type, operator });
+
+  if (operator === 'is_empty' || operator === 'is_not_empty') {
+    if (value !== undefined) throw new WecomError('INVALID_ARGUMENT', '空值筛选请省略 value。');
+    if (![1, 5, 6, 7, 9, 17].includes(type)) throw unsupported();
+    return { ...common, operator: operator === 'is_empty' ? 9 : 10 };
+  }
+
+  const list = operator === 'in' || operator === 'not_in';
+  const values = Array.isArray(value) ? value : [value];
+  if (list !== Array.isArray(value) || !values.length || values.length > 20
+    || !values.every((v): v is string => typeof v === 'string' && v.length > 0 && v.length <= 4096)) {
+    throw new WecomError('INVALID_ARGUMENT', 'eq/contains 需要单个字符串，in/not_in 需要 1–20 个字符串的数组，每项 1–4096 字符。');
+  }
+  if (type === 1 && (operator === 'eq' || operator === 'contains')) {
+    if (operator === 'eq' && /[\r\n]/.test(values[0])) {
+      throw new WecomError('UNSUPPORTED_FILTER', '服务端对含换行文本的相等查询与读取值不一致；目前 eq 仅支持单行查询值，请改用单行关键词 contains。');
+    }
+    return { ...common, operator: operator === 'eq' ? 1 : 3, valueText: values[0] };
+  }
+
+  // 人员和多选的“包含”是集合有交集，单选 eq 保留原有的相等操作。
+  const membership = operator === 'not_in' ? 4 : 3;
+  if (type === 17 && (list || operator === 'eq')) {
+    return { ...common, operator: list ? membership : 1, valueSingleSelect: values.map(v => resolveOptionId(field, v)) };
+  }
+  if (type === 9 && (list || operator === 'contains')) {
+    return { ...common, operator: membership, valueSelects: values.map(v => resolveOptionId(field, v)) };
+  }
+  if ([7, 10, 11].includes(type) && (list || operator === 'eq' || (type === 7 && operator === 'contains'))) {
+    const ids = values.map(v => resolveUserId(schema, v, currentUserId));
+    if (type === 7) return { ...common, operator: membership, valueUsers: ids };
+    if (type === 10) return { ...common, operator: membership, valueCreatedUser: ids };
+    return { ...common, operator: membership, valueModifiedUser: ids };
+  }
+  throw unsupported();
+}
+
 export function querySpec(schema: Schema, filter: QueryFilter, currentUserId?: string) {
   if (!['and', 'or'].includes(filter.conjunction) || !filter.conditions.length || filter.conditions.length > 20) {
     throw new WecomError('INVALID_ARGUMENT', '查询需要 1–20 个条件及 and/or 连接方式。');
   }
-  return { conjunction: filter.conjunction === 'and' ? 1 : 2, conditions: filter.conditions.map(condition => {
-    if ((condition.field_id === undefined) === (condition.field_name === undefined)) {
-      throw new WecomError('INVALID_ARGUMENT', '每个查询条件须且只能提供 field_id 或 field_name 其中一个。');
-    }
-    const field = condition.field_name !== undefined
-      ? fieldByName(schema, condition.field_name)
-      : schema.fields.find(f => f.id === condition.field_id);
-    if (!field) throw new WecomError('UNKNOWN_FIELD', '查询条件包含不存在或不可读取的字段 ID。');
-    if (typeof condition.value !== 'string' || !condition.value.length || condition.value.length > 4096) {
-      throw new WecomError('INVALID_ARGUMENT', '筛选值需要 1–4096 字符。');
-    }
-    const common = { fieldId: field.id, filterKeyType: field.type_code };
-    if (field.type_code === 1 && ['eq', 'contains'].includes(condition.operator)) {
-      if (condition.operator === 'eq' && /[\r\n]/.test(condition.value)) {
-        throw new WecomError('UNSUPPORTED_FILTER', '服务端对含换行文本的相等查询与读取值不一致；目前 eq 仅支持单行查询值，请改用单行关键词 contains。');
-      }
-      return { ...common, operator: condition.operator === 'eq' ? 1 : 3, valueText: condition.value };
-    }
-    if (field.type_code === 17 && condition.operator === 'eq') {
-      return { ...common, operator: 1, valueSingleSelect: [resolveOptionId(field, condition.value)] };
-    }
-    if (field.type_code === 9 && condition.operator === 'contains') {
-      return { ...common, operator: 3, valueSelects: [resolveOptionId(field, condition.value)] };
-    }
-    if (field.type_code === 7 && (condition.operator === 'eq' || condition.operator === 'contains')) {
-      return { ...common, operator: 3, valueUsers: [resolveUserId(schema, condition.value, currentUserId)] };
-    }
-    if (field.type_code === 10 && condition.operator === 'eq') {
-      return { ...common, operator: 3, valueCreatedUser: [resolveUserId(schema, condition.value, currentUserId)] };
-    }
-    if (field.type_code === 11 && condition.operator === 'eq') {
-      return { ...common, operator: 3, valueModifiedUser: [resolveUserId(schema, condition.value, currentUserId)] };
-    }
-    throw new WecomError('UNSUPPORTED_FILTER', 'TEXT、USER 支持 eq/contains，CREATED_USER、MODIFIED_USER、SINGLE_SELECT 支持 eq，MULTIPLE_SELECT 支持 contains。',
-      { field_id: field.id, field_type: field.type, operator: condition.operator });
-  }) };
+  return { conjunction: filter.conjunction === 'and' ? 1 : 2,
+    conditions: filter.conditions.map(condition => conditionSpec(schema, condition, currentUserId)) };
 }
 
 export function queryFingerprint(spec: unknown, fields: string[]) {
