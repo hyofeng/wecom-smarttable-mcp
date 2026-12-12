@@ -147,7 +147,7 @@ export class WecomClient {
 
   async queryRecords(input: string, sheetId: string, filter: QueryFilter, pageSize: number, fields?: string[], cursor?: string, includeTextFragments?: boolean) {
     const doc = documentUrl(input);
-    const position = cursor ? parseQueryCursor(cursor, doc.id, sheetId) : undefined;
+    const position = cursor === undefined ? undefined : parseQueryCursor(cursor, doc.id, sheetId);
     const includeFragments = includeTextFragments ?? position?.include_text_fragments ?? false;
     const currentUserId = await this.checkSession();
     const first = await this.chunk(doc.id, sheetId, 0, 1);
@@ -197,7 +197,7 @@ export class WecomClient {
 
   async readRecords(input: string, sheetId: string, pageSize: number, fields?: string[], cursor?: string, includeTextFragments?: boolean) {
     const doc = documentUrl(input);
-    const position = cursor ? parseReadCursor(cursor, doc.id, sheetId) : undefined;
+    const position = cursor === undefined ? undefined : parseReadCursor(cursor, doc.id, sheetId);
     if (position && fields && JSON.stringify(fields) !== JSON.stringify(position.fields)) throw new WecomError('INVALID_CURSOR', '后续页的字段选择必须与第一页一致。');
     await this.checkSession();
     const chunk = await this.chunk(doc.id, sheetId, position?.offset || 0, pageSize);

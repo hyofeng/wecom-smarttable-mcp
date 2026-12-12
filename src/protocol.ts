@@ -13,6 +13,7 @@ export interface Field { id: string; name: string; type_code: number; type: stri
 interface SheetUser { id: string; name: string | null; display_name: string | null }
 export interface Schema { fields: Field[]; views: Raw[]; users: Map<string, SheetUser>; raw: Raw }
 export function selectFields(schema: Schema, ids: string[]) {
+  if (new Set(ids).size !== ids.length) throw new WecomError('INVALID_ARGUMENT', 'fields 不能重复选择同一字段。');
   const fields = new Map(schema.fields.map(field => [field.id, field]));
   return ids.map(id => {
     const field = fields.get(id);
@@ -100,6 +101,7 @@ export function parseChunk(data: Raw, sheetId: string, requestedStart: number, r
   const { total_record_count: total, start_row_index: start, end_row_index: end } = text;
   requireData(Number.isInteger(total) && total >= 0 && Number.isInteger(start) && Number.isInteger(end), '缺少真实总数或分页范围。');
   requireData(start === requestedStart && end <= requestedEnd, '接口返回的分页范围与请求不一致。');
+  requireData(start >= total || end >= start, '仍有记录但分页范围没有前进。');
   const expected = Math.max(0, Math.min(end + 1, total) - start);
   if (ids.length !== expected) throw new WecomError('INCOMPLETE_DATA', '记录数量与分页范围不符；未把不完整结果作为成功返回。', { expected, actual: ids.length, start, end, total });
   const workbook = parseJson(text.workbook, '子表目录');

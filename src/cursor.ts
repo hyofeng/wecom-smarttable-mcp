@@ -9,14 +9,20 @@ interface QueryCursor extends CursorPosition { v: 4; fingerprint: string; token:
 
 function decodeCursor(input: string, documentId: string, sheetId: string, version: 3 | 4) {
   const label = version === 3 ? '分页' : '查询';
+  // Buffer 解码会忽略部分非法字符，先核对编码以免误用损坏的游标。
+  const decoded = Buffer.from(input, 'base64url').toString('utf8');
+  if (Buffer.from(decoded).toString('base64url') !== input) {
+    throw new WecomError('INVALID_CURSOR', `${label}游标编码无效，请原样传回完整 next_cursor。`);
+  }
   let position: any;
-  try { position = JSON.parse(Buffer.from(input, 'base64url').toString('utf8')); }
+  try { position = JSON.parse(decoded); }
   catch { throw new WecomError('INVALID_CURSOR', `${label}游标无法解析，请使用工具返回的完整 next_cursor。`); }
   if (position?.v !== version || position.document_id !== documentId || position.sheet_id !== sheetId
     || !Number.isSafeInteger(position.revision) || position.revision < 0
     || !Number.isSafeInteger(position.offset) || position.offset < 1
     || typeof position.include_text_fragments !== 'boolean'
     || !Array.isArray(position.fields) || !position.fields.length || position.fields.length > 500
+    || new Set(position.fields).size !== position.fields.length
     || !position.fields.every((id: unknown) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(id))) {
     throw new WecomError('INVALID_CURSOR', `${label}游标无效或不属于此文档和子表，请使用工具返回的完整 next_cursor。`);
   }

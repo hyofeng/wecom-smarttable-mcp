@@ -37,6 +37,18 @@ test('真实末页只含剩余的 16 条，不把 end_row_index 当作返回数�
   assert.equal(c.schema, undefined);
 });
 
+test('分页还有记录却返回未前进的空页时拒绝继续，已到末尾允许空页', async () => {
+  const input = await fixture('images-last-page');
+  const text = input.data.initialAttributedText.text[0];
+  const commands = JSON.parse(inflateSync(Buffer.from(text.smartsheet, 'base64')).toString());
+  commands.flat().find(c => c.t === 3028).c.k2.k1 = {};
+  text.smartsheet = deflateSync(Buffer.from(JSON.stringify(commands))).toString('base64');
+  text.end_row_index = text.start_row_index - 1;
+  assert.throws(() => parseChunk(input.data, 'id_example_000004', 155, 185), e => e.code === 'PARSE_ERROR');
+  text.total_record_count = text.start_row_index;
+  assert.equal(parseChunk(input.data, 'id_example_000004', 155, 185).records.length, 0);
+});
+
 test('缺失一条真实记录时拒绝成功，暴露遗漏', async () => {
   const input = await fixture('images-first-page');
   const text = input.data.initialAttributedText.text[0];

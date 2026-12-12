@@ -47,6 +47,7 @@ test('服务端字段字典重排不改变请求字段和记录字段的输出�
   const source = { sheetId: fixture.sheet_id, raw: page.raw };
   assert.deepEqual(Object.keys(presentRecord(source, reversed, page.records[0], 'id_example_document', ids).fields), ids);
   assert.throws(() => selectFields(schema, ['id_example_unknown']), e => e.code === 'UNKNOWN_FIELD');
+  assert.throws(() => selectFields(schema, [text.id, text.id]), e => e.code === 'INVALID_ARGUMENT');
 });
 
 test('字段类型决定真实筛选参数，文本与单选值使用不同协议', () => {
@@ -109,7 +110,8 @@ test('查询游标保留字段选择，拒绝损坏数据及不匹配的文档/�
   assert.deepEqual(parseQueryCursor(encode(position), position.document_id, position.sheet_id), position);
   const brief = { ...position, include_text_fragments: false };
   assert.equal(parseQueryCursor(encode(brief), position.document_id, position.sheet_id).include_text_fragments, false);
-  for (const input of ['invalid', encode(null), encode({ ...position, revision: -1 }), encode({ ...position, v: 2 }),
+  for (const input of ['invalid', encode(position) + '!', encode(null), encode({ ...position, revision: -1 }), encode({ ...position, v: 2 }),
+    encode({ ...position, fields: [text.id, text.id] }),
     encode({ ...position, fields: [null] }), encode({ ...position, fingerprint: null }),
     encode({ ...position, document_id: 'id_example_other_document' })]) {
     assert.throws(() => parseQueryCursor(input, position.document_id, position.sheet_id), e => e.code === 'INVALID_CURSOR');
@@ -121,7 +123,8 @@ test('普通读取游标同样验证字段和输出设置，损坏输入统一�
     revision: 1, offset: 1, fields: [text.id], include_text_fragments: false };
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   assert.deepEqual(parseReadCursor(encode(position), position.document_id, position.sheet_id), position);
-  for (const value of ['invalid', encode(null), encode({ ...position, fields: [null] }),
+  for (const value of ['invalid', encode(position) + '!', encode(null), encode({ ...position, fields: [null] }),
+    encode({ ...position, fields: [text.id, text.id] }),
     encode({ ...position, fields: undefined }), encode({ ...position, include_text_fragments: 'false' })]) {
     assert.throws(() => parseReadCursor(value, position.document_id, position.sheet_id), e => e.code === 'INVALID_CURSOR');
   }
