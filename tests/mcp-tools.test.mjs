@@ -31,6 +31,13 @@ test('真实 stdio MCP 公布十一个工具，删除入口拒绝标题和永久
     const identity = { document_id: 'id_example_document', sheet_id: 'id_example_sheet', record_id: 'id_example_record',
       field_id: 'id_example_field', asset_id: 'id_example_asset' };
     const url = 'https://doc.weixin.qq.com/smartsheet/id_example_document';
+    const byName = { url: url + '?tab=id_example_sheet', fields: ['标题', '状态'] };
+    const condition = { field_name: '处理人', operator: 'eq', value: '@me' };
+    for (const [name, args] of [['wecom_read_records', byName],
+      ['wecom_query_records', { ...byName, filter: { conditions: [condition] } }]]) {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.structuredContent.error.code, 'LOGIN_REQUIRED', '带 tab 的链接和中文字段名通过 MCP 入参校验');
+    }
     for (const locator of [{ ...identity, source: 'record_query' }, { ...identity, chunk_start: 0, chunk_size: 1 }]) {
       const result = await client.callTool({ name: 'wecom_download_asset', arguments: { url, locator } });
       assert.equal(result.structuredContent.error.code, 'LOGIN_REQUIRED', '两种定位器均通过 schema，随后执行真实登录态校验');

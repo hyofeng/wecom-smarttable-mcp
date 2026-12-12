@@ -3,13 +3,22 @@ import { parseReadCursor, parseQueryCursor } from './cursor.js';
 import { request, type APIRequestContext } from 'playwright';
 import { lstat, readFile } from 'node:fs/promises';
 import { WecomError, requireData } from './errors.js';
-import { documentUrl, statePath } from './local.js';
+import { documentUrl, readTarget, statePath } from './local.js';
 import { parseChunk, parseJson, presentRecord, selectFields, type Chunk, type Schema } from './protocol.js';
 
 const DOC = 'https://doc.weixin.qq.com';
 const READ_PATHS = new Set(['/api/smartsheet/reader/query_sheet_data', '/cgi-bin/online_docs/user_info', '/dop-api/opendoc', '/dop-api/get/sheet', '/api/smartsheet/reader/fetch_view_filter_spec',
   '/diskauth/get_auth_info', '/diskfile/recycle_list', '/diskfile/querytaskresult']);
 type Raw = Record<string, any>;
+
+interface RecordRequest {
+  url: string;
+  sheet_id?: string;
+  fields?: string[];
+  page_size?: number;
+  cursor?: string;
+  include_text_fragments?: boolean;
+}
 
 export class WecomClient {
   private constructor(public readonly context: APIRequestContext, private cookies: { name: string; value: string; domain: string }[]) {}
@@ -145,16 +154,17 @@ export class WecomClient {
       sheets, other_entries: directory.filter((s: Raw) => s.type !== 'smartsheet').map((s: Raw) => ({ id: s.id, name: s.name, type: s.type })) };
   }
 
-  async queryRecords(input: string, sheetId: string, filter: QueryFilter, pageSize: number, fields?: string[], cursor?: string, includeTextFragments?: boolean) {
-    const doc = documentUrl(input);
+  async queryRecords(args: RecordRequest & { filter: QueryFilter }) {
+    const { doc, sheetId } = readTarget(args.url, args.sheet_id);
+    const { filter, cursor, page_size: pageSize = 50 } = args;
     const position = cursor === undefined ? undefined : parseQueryCursor(cursor, doc.id, sheetId);
-    const includeFragments = includeTextFragments ?? position?.include_text_fragments ?? false;
+    const includeFragments = args.include_text_fragments ?? position?.include_text_fragments ?? false;
     const currentUserId = await this.checkSession();
     const first = await this.chunk(doc.id, sheetId, 0, 1);
     if (position && position.revision !== first.revision) throw new WecomError('STALE_CURSOR', '查询期间表格版本变化，请从第一页重新查询。');
     const schema = await this.schema(doc.id, first);
-    const selected = fields || position?.fields || schema.fields.map(f => f.id);
-    const columns = selectFields(schema, selected);
+    const columns = selectFields(schema, args.fields, position?.fields);
+    const selected = columns.map(field => field.id);
     const spec = querySpec(schema, filter, currentUserId);
     const fingerprint = queryFingerprint(spec, selected);
     if (position && position.fingerprint !== fingerprint) {
@@ -195,17 +205,17 @@ export class WecomClient {
     return result.records.at(0);
   }
 
-  async readRecords(input: string, sheetId: string, pageSize: number, fields?: string[], cursor?: string, includeTextFragments?: boolean) {
-    const doc = documentUrl(input);
+  async readRecords(args: RecordRequest) {
+    const { doc, sheetId } = readTarget(args.url, args.sheet_id);
+    const { cursor, page_size: pageSize = 50 } = args;
     const position = cursor === undefined ? undefined : parseReadCursor(cursor, doc.id, sheetId);
-    if (position && fields && JSON.stringify(fields) !== JSON.stringify(position.fields)) throw new WecomError('INVALID_CURSOR', '后续页的字段选择必须与第一页一致。');
     await this.checkSession();
     const chunk = await this.chunk(doc.id, sheetId, position?.offset || 0, pageSize);
     if (position && position.revision !== chunk.revision) throw new WecomError('STALE_CURSOR', '分页期间表格版本变化，请重新从第一页读取，避免漏行或重复行。');
     const schema = await this.schema(doc.id, chunk);
-    const selected: string[] = fields || position?.fields || schema.fields.map(f => f.id);
-    const columns = selectFields(schema, selected);
-    const includeFragments = includeTextFragments ?? position?.include_text_fragments ?? false;
+    const columns = selectFields(schema, args.fields, position?.fields);
+    const selected = columns.map(field => field.id);
+    const includeFragments = args.include_text_fragments ?? position?.include_text_fragments ?? false;
     const records = chunk.records.map(row => presentRecord(chunk, schema, row, doc.id, selected, includeFragments));
     const nextOffset = Math.min(chunk.end + 1, chunk.total);
     const hasMore = nextOffset < chunk.total;

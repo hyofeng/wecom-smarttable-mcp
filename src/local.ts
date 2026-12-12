@@ -39,6 +39,16 @@ export function documentUrl(input: string) {
   return { id: match[1], url: canonical };
 }
 
+export function readTarget(input: string, sheetId?: string) {
+  const doc = documentUrl(input);
+  if (sheetId !== undefined) return { doc, sheetId };
+  const tabs = new URL(input).searchParams.getAll('tab');
+  if (tabs.length !== 1 || !/^[A-Za-z0-9_-]{1,256}$/.test(tabs[0])) {
+    throw new WecomError('INVALID_ARGUMENT', '链接中没有唯一有效的 tab，请用 wecom_table_structure 确认子表后传入 sheet_id。');
+  }
+  return { doc, sheetId: tabs[0] };
+}
+
 export function documentReference(input: { url?: string; document_id?: string }) {
   if (!input.url && !input.document_id) throw new WecomError('INVALID_ARGUMENT', '需要 URL 或真实 document_id，不能按标题定位文档。');
   if (input.document_id !== undefined && !/^[A-Za-z0-9_-]{1,256}$/.test(input.document_id)) throw new WecomError('INVALID_ARGUMENT', 'document_id 格式无效。');

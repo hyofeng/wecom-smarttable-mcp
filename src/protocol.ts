@@ -12,14 +12,32 @@ export const fieldTypes: Record<number, string> = {
 export interface Field { id: string; name: string; type_code: number; type: string; is_primary: boolean; options?: { id: string; name: string }[] }
 interface SheetUser { id: string; name: string | null; display_name: string | null }
 export interface Schema { fields: Field[]; views: Raw[]; users: Map<string, SheetUser>; raw: Raw }
-export function selectFields(schema: Schema, ids: string[]) {
-  if (new Set(ids).size !== ids.length) throw new WecomError('INVALID_ARGUMENT', 'fields 不能重复选择同一字段。');
-  const fields = new Map(schema.fields.map(field => [field.id, field]));
-  return ids.map(id => {
-    const field = fields.get(id);
-    if (!field) throw new WecomError('UNKNOWN_FIELD', '字段选择包含不存在或不可读取的字段 ID。');
-    return field;
+export function fieldByName(schema: Schema, name: string): Field {
+  const exact = schema.fields.filter(field => field.name === name);
+  if (exact.length === 1) return exact[0];
+  const matches = exact.length ? exact : schema.fields.filter(field => field.name.includes(name));
+  const candidates = matches.slice(0, 10).map(({ id, name, type }) => ({ id, name, type }));
+  const details = { field_name: name, candidate_count: matches.length, candidates };
+  if (exact.length) throw new WecomError('AMBIGUOUS_FIELD', '存在同名字段，请按字段 ID 指定。', details);
+  throw new WecomError('UNKNOWN_FIELD', '找不到完整字段名。请核对候选或用 wecom_table_structure 确认字段 ID。', details);
+}
+
+export function selectFields(schema: Schema, requested?: string[], cursorFields?: string[]) {
+  const keys = requested ?? cursorFields;
+  if (!keys) return schema.fields;
+  const byId = new Map(schema.fields.map(field => [field.id, field]));
+  const columns = keys.map(key => {
+    const field = byId.get(key);
+    if (field) return field;
+    if (!requested) throw new WecomError('INVALID_CURSOR', '游标中的字段 ID 不在当前子表中。');
+    return fieldByName(schema, key);
   });
+  const ids = columns.map(field => field.id);
+  if (new Set(ids).size !== ids.length) throw new WecomError('INVALID_ARGUMENT', 'fields 不能重复选择同一字段。');
+  if (cursorFields && (ids.length !== cursorFields.length || ids.some((id, i) => id !== cursorFields[i]))) {
+    throw new WecomError('INVALID_CURSOR', '后续页的字段和顺序须与第一页一致，可省略 fields 沿用上一页。');
+  }
+  return columns;
 }
 export interface Chunk {
   sheetId: string; revision: number; total: number; start: number; end: number;

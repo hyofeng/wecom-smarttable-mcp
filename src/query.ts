@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { requireData, WecomError } from './errors.js';
-import { parseJson, type Field, type Schema } from './protocol.js';
+import { fieldByName, parseJson, type Field, type Schema } from './protocol.js';
 
 export interface QueryFilter {
   conjunction: 'and' | 'or';
-  conditions: { field_id: string; operator: 'eq' | 'contains'; value: string }[];
+  conditions: { field_id?: string; field_name?: string; operator: 'eq' | 'contains'; value: string }[];
 }
 
 function resolveUserId(schema: Schema, value: string, currentUserId?: string) {
@@ -39,7 +39,12 @@ export function querySpec(schema: Schema, filter: QueryFilter, currentUserId?: s
     throw new WecomError('INVALID_ARGUMENT', '查询需要 1–20 个条件及 and/or 连接方式。');
   }
   return { conjunction: filter.conjunction === 'and' ? 1 : 2, conditions: filter.conditions.map(condition => {
-    const field = schema.fields.find(f => f.id === condition.field_id);
+    if ((condition.field_id === undefined) === (condition.field_name === undefined)) {
+      throw new WecomError('INVALID_ARGUMENT', '每个查询条件须且只能提供 field_id 或 field_name 其中一个。');
+    }
+    const field = condition.field_name !== undefined
+      ? fieldByName(schema, condition.field_name)
+      : schema.fields.find(f => f.id === condition.field_id);
     if (!field) throw new WecomError('UNKNOWN_FIELD', '查询条件包含不存在或不可读取的字段 ID。');
     if (typeof condition.value !== 'string' || !condition.value.length || condition.value.length > 4096) {
       throw new WecomError('INVALID_ARGUMENT', '筛选值需要 1–4096 字符。');

@@ -86,7 +86,7 @@ tool_timeout_sec = 1200
 | --- | --- |
 | `wecom_table_structure` | 获取全部或指定子表的字段定义（ID/名称/类型/标题列标记）、视图与筛选配置、记录总数及版本号（`revision`） |
 | `wecom_query_records` | 按人员姓名、当前登录人、单选或多选名称、文本在服务端筛选，支持 AND/OR 组合和分页 |
-| `wecom_read_records` | 按子表分页读取记录，可指定字段 ID，返回字段值及图片/附件 `locator` |
+| `wecom_read_records` | 按子表分页读取记录，可按 ID 或完整字段名选列，返回字段值及图片/附件 `locator` |
 | `wecom_download_asset` | 校验 `locator` 所属记录与字段后下载单个原图或附件；小图片可选同时返回 MCP 图像 |
 | `wecom_create_table` | 在个人目录新建智能表格，回读并返回链接、默认表结构与初始记录数 |
 | `wecom_update_records` | 按 `record_id` 修改指定字段，并校验提交确认与回读结果 |
@@ -109,25 +109,25 @@ tool_timeout_sec = 1200
 - “把这两条记录的状态改成已完成，删掉最后两条测试记录。”
 - “把这个链接对应的智能表格移到回收站：`<链接>`”
 
-基本调用顺序：操作已有表格时，先调 `wecom_table_structure` 获取字段 ID，已知子表 ID（链接中的 `tab`）时可传 `sheet_id` 只读取该子表结构，省略则获取全部子表。然后用 `wecom_read_records` 整表分页，或用 `wecom_query_records` 按条件检索；翻页时原样传回上一页的 `next_cursor`。
+只读时，`wecom_read_records` 和 `wecom_query_records` 可以直接使用带唯一 `tab` 的链接。显式传入 `sheet_id` 时以它为准。链接没有子表信息、字段不确定时，先用 `wecom_table_structure` 查看结构。结构工具省略 `sheet_id` 仍返回全部子表。修改已有表格前须查结构，写入只使用真实 ID。
 
-全量结构最多同时读取 4 张子表，返回顺序仍与子表目录一致。读取记录时，`columns` 和记录中的字段按传入的 `fields` 顺序返回；后续页省略 `fields` 会沿用游标中的顺序。
+全量结构最多同时读取 4 张子表，返回顺序仍与子表目录一致。两个只读工具的 `fields` 接受字段 ID 或完整字段名，优先匹配 ID。同一列不能重复选择。`columns` 和记录中的字段按所选顺序返回，单元格仍以 ID 为键。翻页原样传回 `next_cursor`，可省略 `fields` 或传入解析到同一组 ID、顺序相同的字段。
 
 下载图片或附件时，传入记录中的完整 `locator` 与同一表格链接。整表读取返回的定位器包含真实来源分页范围；查询返回的定位器标记 `source: "record_query"`，下载时直接按记录 ID 回读核实归属，无需再遍历整表。两种定位器都不是界面行号，跨会话可重新校验；若原分页范围已不含该记录，可重新读取或查询记录获取定位器。
 
 ## 按条件检索记录
 
-先调用 `wecom_table_structure` 获取子表和字段 ID，再调用 `wecom_query_records`。人员和选项可直接传名称。工具用当前子表首个分块中的信息解析 ID，交给企业微信服务端筛选，只分页返回匹配记录。查询后再次读取首条分块核对版本。
+`wecom_query_records` 的每个条件使用 `field_id` 或 `field_name` 二选一。工具从当前子表首个分块解析完整字段名、人员和选项，交给企业微信服务端按 ID 筛选，查询后再次取得首个分块核对版本。字段重名返回 `AMBIGUOUS_FIELD`，名称不存在返回 `UNKNOWN_FIELD`。错误中的 `candidates` 最多列出 10 个相关字段，简称只用于提示候选，不会自动选列。
 
 ```json
 {
-  "url": "<智能表格链接>",
-  "sheet_id": "<子表 ID>",
+  "url": "<带 tab 的智能表格链接>",
+  "fields": ["问题描述", "状态"],
   "filter": {
     "conjunction": "and",
     "conditions": [
-      { "field_id": "<处理人字段 ID>", "operator": "eq", "value": "张三" },
-      { "field_id": "<状态字段 ID>", "operator": "eq", "value": "待处理" }
+      { "field_name": "处理人", "operator": "eq", "value": "张三" },
+      { "field_name": "状态", "operator": "eq", "value": "待处理" }
     ]
   },
   "page_size": 50

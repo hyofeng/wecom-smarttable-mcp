@@ -50,6 +50,37 @@ test('服务端字段字典重排不改变请求字段和记录字段的输出�
   assert.throws(() => selectFields(schema, [text.id, text.id]), e => e.code === 'INVALID_ARGUMENT');
 });
 
+test('输出字段和筛选字段可传完整名称，翻页按解析后的 ID 核对顺序', () => {
+  assert.deepEqual(selectFields(schema, [text.name, select.id]), [text, select]);
+  assert.deepEqual(selectFields(schema, [text.name, select.name], [text.id, select.id]), [text, select]);
+  assert.deepEqual(selectFields(schema, undefined, [text.id]), [text]);
+  assert.throws(() => selectFields(schema, [text.id, text.name]), e => e.code === 'INVALID_ARGUMENT');
+  assert.throws(() => selectFields(schema, [select.name, text.name], [text.id, select.id]), e => e.code === 'INVALID_CURSOR');
+  assert.throws(() => selectFields(schema, undefined, [text.name]), e => e.code === 'INVALID_CURSOR');
+  const byName = { field_name: text.name, operator: 'contains', value: 'value_example_keyword' };
+  const result = querySpec(schema, { conjunction: 'and', conditions: [byName] });
+  assert.equal(result.conditions[0].fieldId, text.id);
+  for (const condition of [{ ...byName, field_id: text.id }, { operator: 'contains', value: byName.value }]) {
+    assert.throws(() => querySpec(schema, { conjunction: 'and', conditions: [condition] }), e => e.code === 'INVALID_ARGUMENT');
+  }
+});
+
+test('相似字段名只提供候选，同名时拒绝猜测，字段 ID 始终精确匹配', () => {
+  const renamed = { ...schema, fields: [{ ...text, name: '处理人(人员)' }, { ...select, name: '处理状态' }] };
+  assert.throws(() => selectFields(renamed, ['处理人']), e => {
+    assert.equal(e.code, 'UNKNOWN_FIELD');
+    assert.deepEqual(e.details.candidates.map(f => f.id), [text.id]);
+    assert.equal('options' in e.details.candidates[0], false);
+    return true;
+  });
+  renamed.fields[1].name = renamed.fields[0].name;
+  assert.throws(() => selectFields(renamed, ['处理人(人员)']), e => e.code === 'AMBIGUOUS_FIELD');
+  assert.equal(selectFields(renamed, [select.id])[0].id, select.id);
+  assert.throws(() => querySpec(schema, { conjunction: 'and', conditions: [
+    { field_id: text.name, operator: 'contains', value: 'value_example_text' },
+  ] }), e => e.code === 'UNKNOWN_FIELD');
+});
+
 test('字段类型决定真实筛选参数，文本与单选值使用不同协议', () => {
   const filter = { conjunction: 'or', conditions: [
     { field_id: text.id, operator: 'contains', value: 'value_example_text' },
